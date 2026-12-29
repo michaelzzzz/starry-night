@@ -89,7 +89,7 @@
       activeSessions: qs.get('sessions') === '1' ? [
         { connId: 'mock-1', role: 'controller', peerId: '612408337', peerName: '办公室台式机', startedAt: now - 754e3 }
       ] : [],
-      version: '1.0.0'
+      version: '1.0.1'
     };
     let devices = qs.get('empty') === '1' ? [] : [
       { id: '612408337', name: 'DESKTOP-WORK', platform: 'win', remark: '办公室台式机', favorite: true, lastConnectedAt: now - 2 * H, online: true },
@@ -826,7 +826,7 @@
       '<li class="info-row"><span class="info-key">自动检查更新</span><span class="info-val">' +
       '<span class="switch small"><input type="checkbox" id="set-update"' + (s.updateAutoCheck !== false ? ' checked' : '') + '><span class="slider"></span></span>' +
       (typeof api.checkUpdate === 'function' ? '<button class="btn btn-small" id="set-check-update" type="button">立即检查</button>' : '') +
-      '<span class="sub">当前版本 v' + esc(s.version || '1.0.0') + '</span></span></li>' +
+      '<span class="sub">当前版本 v' + esc(s.version || '1.0.1') + '</span></span></li>' +
 
       '<li class="info-row"><span class="info-key">信令服务器</span><span class="info-val" style="flex-wrap:wrap">' +
       '<input class="input input-sm" id="set-server" style="width:260px" spellcheck="false" placeholder="wss://..." value="' + esc(s.serverUrl || '') + '"' + (s.serverUrlLocked ? ' disabled' : '') + '>' +
@@ -839,7 +839,7 @@
       // 卡片 3：关于
       '<div class="card"><div class="about-compact">' +
       '<span class="about-logo">' + ic('logo') + '</span>' +
-      '<div class="about-meta"><div class="about-name">繁星 Starry Night <span class="sub">v' + esc(s.version || '1.0.0') + '</span></div>' +
+      '<div class="about-meta"><div class="about-name">繁星 Starry Night <span class="sub">v' + esc(s.version || '1.0.1') + '</span></div>' +
       '<div class="about-sub">点对点加密远程桌面 · 开源协议 AGPL-3.0 · 基于 PPDesk 构建</div>' +
       '<div class="about-links"><button type="button" class="link-btn" id="set-link-src">源码仓库</button><span>·</span><button type="button" class="link-btn" id="set-link-up">上游 PPDesk</button></div>' +
       '</div></div></div>';
