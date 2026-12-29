@@ -1,7 +1,6 @@
-/* 繁星 主窗口渲染进程脚本
+/* 繁星 主窗口渲染进程脚本（精简对标 ToDesk 三栏架构）
  * 只通过 window.starryNight（app-preload）与主进程通信。
- * 在普通浏览器中直接打开 index.html 时，注入内存 mock 便于预览和截图。
- * 预览参数：?platform=mac|win|linux  ?allow=1  ?offline=1  ?empty=1  ?perm=denied  ?sessions=1  ?page=all|fav|local
+ * 在普通浏览器中直接打开 index.html 时，注入内存 mock 便于预览。
  */
 (function () {
   'use strict';
@@ -11,16 +10,12 @@
   const F = (body) => '<svg class="ic" viewBox="0 0 24 24" fill="currentColor">' + body + '</svg>';
   const ICONS = {
     logo: '<svg class="ic" viewBox="0 0 64 64"><defs><linearGradient id="snBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0B132B"/><stop offset="100%" stop-color="#1A2B5F"/></linearGradient><linearGradient id="snArc" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#5CE1E6"/><stop offset="50%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#FFD166"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#snBg)" stroke="#5CE1E6" stroke-opacity="0.35" stroke-width="1.5"/><path d="M 12 44 Q 32 23 52 44" fill="none" stroke="url(#snArc)" stroke-width="3.2" stroke-linecap="round"/><path d="M 21 18 L 22.5 23 L 27.5 24.5 L 22.5 26 L 21 31 L 19.5 26 L 14.5 24.5 L 19.5 23 Z" fill="#5CE1E6"/><path d="M 43 17 L 44.3 21.3 L 48.6 22.6 L 44.3 23.9 L 43 28.2 L 41.7 23.9 L 37.4 22.6 L 41.7 21.3 Z" fill="#FFD166"/><circle cx="32" cy="33.5" r="2.2" fill="#FFFFFF"/></svg>',
-    chevronDown: S('<path d="M6 9l6 6 6-6"/>'),
-    chevronRight: S('<path d="M9 6l6 6-6 6"/>'),
     updown: S('<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>'),
     devices: S('<rect x="2.5" y="4" width="13" height="10" rx="1.8"/><path d="M6 18h6"/><rect x="17" y="8" width="4.5" height="11" rx="1.2"/>'),
     assist: S('<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8 20h8M12 16.5V20"/><path d="M9.5 10.2l1.8 1.8 3.4-3.6"/>'),
     star: S('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>'),
     starFill: '<svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
     sessions: S('<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M10.5 8.3v4.4l3.8-2.2z" fill="currentColor"/>'),
-    bell: S('<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>'),
-    user: S('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.2-3.6 4-5.3 7.5-5.3s6.3 1.7 7.5 5.3"/>'),
     menu: S('<path d="M4.5 7h15M4.5 12h15M4.5 17h15"/>'),
     eye: S('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>'),
     eyeOff: S('<path d="M10.6 5.6c.5-.1.9-.1 1.4-.1 6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6C4 8.3 2.5 12 2.5 12S6 18.5 12 18.5c1.8 0 3.3-.5 4.6-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"/>'),
@@ -49,9 +44,9 @@
     mac: F('<path d="M16.37 12.6c-.02-2.1 1.72-3.12 1.8-3.17-.98-1.43-2.5-1.63-3.04-1.65-1.29-.13-2.52.76-3.18.76-.66 0-1.67-.74-2.75-.72-1.41.02-2.72.82-3.45 2.09-1.47 2.55-.38 6.33 1.06 8.4.7 1.01 1.53 2.15 2.63 2.11 1.06-.04 1.46-.68 2.73-.68 1.28 0 1.64.68 2.75.66 1.14-.02 1.86-1.03 2.55-2.05.8-1.17 1.13-2.31 1.15-2.37-.03-.01-2.21-.85-2.25-3.38zM14.3 6.43c.58-.71.98-1.69.87-2.67-.84.03-1.86.56-2.46 1.27-.54.62-1.01 1.62-.89 2.58.94.07 1.9-.48 2.48-1.18z"/>'),
     win: F('<path d="M3 5.4l7.4-1v7.1H3zM11.3 4.3L21 3v8.5h-9.7zM3 12.4h7.4v7.2L3 18.6zM11.3 12.4H21V21l-9.7-1.3z"/>'),
     linux: S('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 9l2.5 2L7 13M12 13h4M9 20h6"/>'),
-    emptyDevices: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="44" ry="5" fill="#f0f0f3"/><rect x="18" y="14" width="62" height="44" rx="6" fill="#fff" stroke="#d2d2d7" stroke-width="2"/><rect x="24" y="20" width="50" height="32" rx="3" fill="#f5f5f7"/><path d="M38 66h22M49 58v8" stroke="#d2d2d7" stroke-width="2" stroke-linecap="round"/><rect x="66" y="34" width="38" height="28" rx="5" fill="#e8f0ff" stroke="#1f6fff" stroke-width="2"/><path d="M78 72h14M85 62v10" stroke="#1f6fff" stroke-width="2" stroke-linecap="round"/><path d="M78 48h14" stroke="#1f6fff" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 4"/></svg>',
-    emptyStar: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="40" ry="5" fill="#f0f0f3"/><path d="M60 12l11 22.3 24.6 3.6-17.8 17.3 4.2 24.5L60 68.1 38 79.7l4.2-24.5-17.8-17.3L49 34.3z" fill="#fff6dc" stroke="#ffb800" stroke-width="2.4" stroke-linejoin="round"/><circle cx="96" cy="18" r="3" fill="#ffd666"/><circle cx="22" cy="26" r="2" fill="#ffd666"/></svg>',
-    emptySearch: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="40" ry="5" fill="#f0f0f3"/><circle cx="54" cy="42" r="24" fill="#f5f5f7" stroke="#d2d2d7" stroke-width="2.4"/><path d="M71 59l16 16" stroke="#d2d2d7" stroke-width="5" stroke-linecap="round"/><path d="M46 42h16" stroke="#aeaeb2" stroke-width="2.4" stroke-linecap="round"/></svg>'
+    emptyDevices: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="44" ry="5" fill="rgba(92,225,230,0.08)"/><rect x="18" y="14" width="62" height="44" rx="6" fill="rgba(15,23,48,0.85)" stroke="rgba(92,225,230,0.3)" stroke-width="2"/><rect x="24" y="20" width="50" height="32" rx="3" fill="rgba(7,12,28,0.9)"/><path d="M38 66h22M49 58v8" stroke="rgba(92,225,230,0.3)" stroke-width="2" stroke-linecap="round"/><rect x="66" y="34" width="38" height="28" rx="5" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="2"/><path d="M78 72h14M85 62v10" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/><path d="M78 48h14" stroke="#5ce1e6" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 4"/></svg>',
+    emptyStar: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="40" ry="5" fill="rgba(255,209,102,0.08)"/><path d="M60 12l11 22.3 24.6 3.6-17.8 17.3 4.2 24.5L60 68.1 38 79.7l4.2-24.5-17.8-17.3L49 34.3z" fill="rgba(255,209,102,0.14)" stroke="#ffd166" stroke-width="2.4" stroke-linejoin="round"/><circle cx="96" cy="18" r="3" fill="#ffd166"/><circle cx="22" cy="26" r="2" fill="#5ce1e6"/></svg>',
+    emptySearch: '<svg viewBox="0 0 120 96" fill="none"><ellipse cx="60" cy="86" rx="40" ry="5" fill="rgba(92,225,230,0.08)"/><circle cx="54" cy="42" r="24" fill="rgba(15,23,48,0.85)" stroke="rgba(92,225,230,0.35)" stroke-width="2.4"/><path d="M71 59l16 16" stroke="rgba(92,225,230,0.35)" stroke-width="5" stroke-linecap="round"/><path d="M46 42h16" stroke="#8fa3c8" stroke-width="2.4" stroke-linecap="round"/></svg>'
   };
 
   function ic(name) { return ICONS[name] || ''; }
@@ -72,12 +67,12 @@
     let accessPerm = qs.get('perm') !== 'denied';
     const state = {
       deviceId: null,
-      deviceName: platform === 'mac' ? 'Scott 的 MacBook Pro' : platform === 'win' ? 'DESKTOP-SCOTT' : 'scott-linux',
+      deviceName: platform === 'mac' ? 'MacBook Pro' : platform === 'win' ? 'DESKTOP-WIN' : 'linux-pc',
       platform,
       online: false,
       serverUrl: 'wss://desk.prompt2app.dev',
-      serverSecure: false,
-      allowRemote: qs.get('allow') === '1',
+      serverSecure: true,
+      allowRemote: qs.get('allow') !== '0',
       verifyMode: 'temp',
       tempCode: 'LR7BWUPQ',
       hasFixedPassword: false,
@@ -88,37 +83,27 @@
       overlayShow: true,
       updateAutoCheck: true,
       activeSessions: qs.get('sessions') === '1' ? [
-        { connId: 'mock-1', role: 'controller', peerId: '612408337', peerName: '财务部-王会计', startedAt: now - 754e3 },
-        { connId: 'mock-2', role: 'host', peerId: '508113920', peerName: 'IT 支持-小李', startedAt: now - 95e3 }
+        { connId: 'mock-1', role: 'controller', peerId: '612408337', peerName: '办公室台式机', startedAt: now - 754e3 }
       ] : [],
-      version: '0.1.10'
+      version: '1.0.0'
     };
     let devices = qs.get('empty') === '1' ? [] : [
-      { id: '612408337', name: 'DESKTOP-WANG', platform: 'win', remark: '财务部-王会计', favorite: true, lastConnectedAt: now - 2 * H, online: true },
-      { id: '508113920', name: '李工的 MacBook Air', platform: 'mac', remark: '', favorite: true, lastConnectedAt: now - 26 * H, online: true },
-      { id: '730256481', name: 'MEETING-ROOM-3F', platform: 'win', remark: '三楼会议室', favorite: false, lastConnectedAt: now - 3 * 24 * H, online: false },
-      { id: '914702366', name: 'home-imac', platform: 'mac', remark: '家里的 iMac', favorite: false, lastConnectedAt: now - 6 * 24 * H, online: null },
-      { id: '275019843', name: 'build-server', platform: 'linux', remark: '', favorite: false, lastConnectedAt: now - 20 * 24 * H, online: false }
+      { id: '612408337', name: 'DESKTOP-WORK', platform: 'win', remark: '办公室台式机', favorite: true, lastConnectedAt: now - 2 * H, online: true },
+      { id: '508113920', name: 'MacBook Air', platform: 'mac', remark: '', favorite: true, lastConnectedAt: now - 26 * H, online: true },
+      { id: '730256481', name: 'MEETING-3F', platform: 'win', remark: '三楼会议室', favorite: false, lastConnectedAt: now - 3 * 24 * H, online: false }
     ];
     const listeners = new Set();
-    // 新版本提醒预览：?update=1 有新版本（?update=nodl 没有本平台的安装包），其它情况「检查更新」报已是最新
     const updateListeners = new Set();
     let skippedVersion = '';
-    const mockUpdate = qs.get('update') ? {
-      version: '0.1.12', current: state.version, date: '2026-12-10', hasDownload: qs.get('update') !== 'nodl',
-      notes: ['跨网络有丢包时不再卡（快速滚动 4→29 帧/秒）', '画面纠错，清晰度能自动回升', '连接类型显示更准'] // 示例文字（取自 0.1.11 的更新说明）
-    } : null;
-    const emitUpdate = (m) => updateListeners.forEach((cb) => cb(m));
-    const snap = () => JSON.parse(JSON.stringify(state));
-    const emit = () => { const s = snap(); listeners.forEach((cb) => cb(s)); };
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms || 60));
-    if (qs.get('offline') !== '1') setTimeout(() => { state.deviceId = '835948575'; state.online = true; emit(); }, 400);
+    const emit = () => { const s = JSON.parse(JSON.stringify(state)); listeners.forEach((cb) => cb(s)); };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms || 40));
+    if (qs.get('offline') !== '1') setTimeout(() => { state.deviceId = '835948575'; state.online = true; emit(); }, 250);
     else state.deviceId = '835948575';
 
     return {
       platform,
       __mock: true,
-      async getState() { await wait(20); return snap(); },
+      async getState() { await wait(20); return JSON.parse(JSON.stringify(state)); },
       onState(cb) { listeners.add(cb); return () => listeners.delete(cb); },
       async setAllowRemote(v) { await wait(); state.allowRemote = !!v; emit(); },
       async setVerifyMode(m) { await wait(); if (['temp', 'fixed', 'both'].includes(m)) state.verifyMode = m; emit(); },
@@ -128,7 +113,7 @@
         if (typeof pw !== 'string') return { ok: false, error: '参数无效' };
         if (pw === '') { fixedPassword = ''; state.hasFixedPassword = false; emit(); return { ok: true }; }
         if (pw.length < 6 || pw.length > 32) return { ok: false, error: '固定密码需为 6-32 位' };
-        fixedPassword = pw; state.hasFixedPassword = !!fixedPassword; emit();
+        fixedPassword = pw; state.hasFixedPassword = true; emit();
         return { ok: true };
       },
       async setSettings(p) {
@@ -137,25 +122,22 @@
         emit();
       },
       async connect(targetId) {
-        await wait(300);
+        await wait(120);
         const id = String(targetId || '').replace(/\s+/g, '');
-        if (!/^\d{9}$/.test(id)) return { ok: false, error: '设备 ID 应为 9 位数字' };
+        if (!/^\d{9}$/.test(id)) return { ok: false, error: '设备代码应为 9 位数字' };
         if (id === state.deviceId) return { ok: false, error: '不能连接本机' };
-        const d = devices.find((x) => x.id === id);
-        if (d) d.lastConnectedAt = Date.now();
-        else devices.push({ id, name: '设备 ' + id.slice(0, 3), platform: 'win', remark: '', favorite: false, lastConnectedAt: Date.now(), online: true });
         return { ok: true };
       },
-      async getDevices() { await wait(30); return JSON.parse(JSON.stringify(devices)); },
+      async getDevices() { await wait(20); return JSON.parse(JSON.stringify(devices)); },
       async setDeviceFavorite(id, v) { await wait(); const d = devices.find((x) => x.id === id); if (d) d.favorite = !!v; },
       async setDeviceRemark(id, r) { await wait(); const d = devices.find((x) => x.id === id); if (d) d.remark = String(r || ''); },
       async removeDevice(id) { await wait(); devices = devices.filter((x) => x.id !== id); },
       async clearDevicePassword(id) { await wait(); const d = devices.find((x) => x.id === id); if (d) d.savedPassword = false; },
-      async copyText(t) { try { await navigator.clipboard.writeText(t); } catch (e) { /* 预览环境可能无剪贴板权限 */ } },
+      async copyText(t) { try { await navigator.clipboard.writeText(t); } catch (e) { /* ignore */ } },
       async openExternal(url) { if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener'); },
       async checkPermissions() {
         await wait();
-        if (platform !== 'mac') return { screen: 'granted', accessibility: true };
+        if (platform !== 'mac') return { screen: 'granted', accessibility: true, captureOk: true };
         return { screen: screenPerm, accessibility: accessPerm };
       },
       async openPermissionSettings(kind) {
@@ -168,18 +150,18 @@
         return { supported: platform === 'win', available: false, installed: false, exeFound: true };
       },
       async installService() {
-        await wait(300);
+        await wait(250);
         return { ok: true, status: { supported: true, available: true, installed: true, exeFound: true, version: '3', sas: true } };
       },
-      async getUpdate() { await wait(20); return mockUpdate && mockUpdate.version !== skippedVersion ? Object.assign({}, mockUpdate) : null; },
+      async getUpdate() { return null; },
       async checkUpdate() {
-        await wait(500);
-        const res = mockUpdate ? { status: 'available', info: Object.assign({}, mockUpdate) } : { status: 'latest', info: null };
-        emitUpdate(Object.assign({ manual: true, current: state.version }, res));
-        return Object.assign({ current: state.version }, res);
+        await wait(300);
+        const res = { status: 'latest', info: null, current: state.version, manual: true };
+        updateListeners.forEach((cb) => cb(res));
+        return res;
       },
-      async skipUpdate(v) { await wait(); skippedVersion = String(v); },
-      async openUpdate(kind) { await wait(); console.log('[mock] openUpdate', kind); },
+      async skipUpdate(v) { skippedVersion = String(v); },
+      async openUpdate() {},
       onUpdate(cb) { updateListeners.add(cb); return () => updateListeners.delete(cb); }
     };
   }
@@ -218,11 +200,9 @@
   function deviceTitle(d) { return d.remark || d.name || ('设备 ' + fmtId(d.id)); }
   function errText(r, fallback) { return (r && r.error) ? String(r.error) : fallback; }
   const FAIL = { failed: true };
-  /** 调用 API，异常时提示并返回 FAIL */
   async function safe(promise, failMsg) {
     try { return await promise; } catch (e) { console.error(e); toast(failMsg || ('操作失败：' + (e && e.message ? e.message : e)), 'err'); return FAIL; }
   }
-
   function fillIcons(root) {
     $$('[data-icon]', root).forEach((n) => { if (!n.firstElementChild) n.innerHTML = ic(n.getAttribute('data-icon')); });
   }
@@ -232,10 +212,10 @@
     type = type || 'ok';
     const iconName = type === 'err' ? 'errorCircle' : type === 'info' ? 'info' : 'checkCircle';
     const t = el('<div class="toast ' + type + '">' + ic(iconName) + '<span>' + esc(msg) + '</span></div>');
-    $('#toast-layer').appendChild(t);
     const layer = $('#toast-layer');
+    layer.appendChild(t);
     while (layer.children.length > 3) layer.removeChild(layer.firstChild);
-    setTimeout(() => { t.classList.add('leave'); setTimeout(() => t.remove(), 220); }, type === 'err' ? 3200 : 2200);
+    setTimeout(() => { t.classList.add('leave'); setTimeout(() => t.remove(), 220); }, type === 'err' ? 3200 : 2000);
     return t;
   }
 
@@ -250,14 +230,12 @@
     p.node.remove();
     if (p.onClose) p.onClose();
   }
-  /** 打开锚定在 anchor 下方的弹出层；再次点击同一 anchor 关闭 */
   function openPopover(anchor, node, opts) {
     opts = opts || {};
     if (currentPop && currentPop.anchor === anchor) { closePopover(); return null; }
     closePopover();
     node.classList.add('popover');
-    const layer = $('#popover-layer');
-    layer.appendChild(node);
+    $('#popover-layer').appendChild(node);
     const r = anchor.getBoundingClientRect();
     const w = node.offsetWidth;
     const h = node.offsetHeight;
@@ -277,9 +255,7 @@
     closePopover();
   }, true);
   window.addEventListener('resize', closePopover);
-  window.addEventListener('blur', () => { /* 保持弹出层，切回窗口仍可继续操作 */ });
 
-  /** items: [{icon,text,onClick,danger,checked,toggle:{value,onChange},sep,title,note}] */
   function buildMenu(items, extraClass) {
     const root = el('<div class="menu ' + (extraClass || '') + '"></div>');
     items.forEach((it) => {
@@ -306,7 +282,6 @@
 
   /* ======================= 对话框 ======================= */
   const modalStack = [];
-  /** opts: {title, body(Node|string), wide, actions:[{text, kind, onClick(close)=>bool|Promise, left}] , onClose} */
   function openModal(opts) {
     closePopover();
     const mask = el('<div class="modal-mask"><div class="modal' + (opts.wide ? ' wide' : '') + '" role="dialog" aria-modal="true">' +
@@ -363,33 +338,23 @@
   let perms = null;
   let svcStatus = null;
   let page = 'assist';
+  let deviceFilter = 'all'; // 'all' | 'fav'
+  let deviceQuery = '';
   let codeVisible = true;
   let pendingVerifyMode = null;
   let editingName = false;
+  let editingServer = false;
   let lastSessionIds = null;
-  const search = { all: '', fav: '' };
-
-  const NOTICE_KEY = 'ppdesk.notices';
-  let notices = [];
-  try { notices = JSON.parse(localStorage.getItem(NOTICE_KEY) || '[]') || []; } catch (e) { notices = []; }
-  if (!Array.isArray(notices)) notices = [];
-  if (!localStorage.getItem('ppdesk.welcomed')) {
-    notices.unshift({ ts: Date.now(), kind: 'info', text: '欢迎使用繁星！把「设备 ID」和「验证码」发给伙伴，对方即可星轨互联你。', read: false });
-    try { localStorage.setItem('ppdesk.welcomed', '1'); } catch (e) { /* 忽略 */ }
-  }
-  function saveNotices() {
-    notices = notices.slice(0, 50);
-    try { localStorage.setItem(NOTICE_KEY, JSON.stringify(notices)); } catch (e) { /* 忽略 */ }
-    renderBadges();
-  }
-  function addNotice(kind, text) { notices.unshift({ ts: Date.now(), kind, text, read: false }); saveNotices(); }
 
   const VERIFY_LABEL = { temp: '仅使用临时验证码', fixed: '仅使用固定密码', both: '临时验证码和固定密码' };
   const QUALITY_LABEL = { smooth: '流畅', balanced: '高清', hd: '超清', original: '原画' };
-  const PAGE_TITLE = { assist: '星轨互联', all: '全部设备', fav: '收藏设备', local: '本机' };
+  const PAGE_TITLE = { assist: '远程控制', devices: '设备列表', settings: '高级设置' };
 
   /* ======================= 页面切换 ======================= */
   function setPage(p) {
+    if (p === 'all') { p = 'devices'; deviceFilter = 'all'; }
+    else if (p === 'fav') { p = 'devices'; deviceFilter = 'fav'; }
+    else if (p === 'local') { p = 'settings'; }
     if (!PAGE_TITLE[p]) p = 'assist';
     page = p;
     closePopover();
@@ -397,8 +362,8 @@
     $$('.page').forEach((n) => n.classList.toggle('active', n.id === 'page-' + p));
     $('#page-title').textContent = PAGE_TITLE[p];
     $('#content').scrollTop = 0;
-    if (p === 'all' || p === 'fav') loadDevices();
-    if (p === 'local') { checkPerms(); checkServiceStatus(); renderLocal(); }
+    if (p === 'devices') { updateFilterUi(); loadDevices(); }
+    if (p === 'settings') { checkServiceStatus(); if (((state && state.platform) || api.platform) === 'mac') checkPerms(); renderSettings(); }
     if (p === 'assist') renderRecent();
   }
 
@@ -408,14 +373,15 @@
       const list = await api.getDevices();
       devices = Array.isArray(list) ? list : [];
     } catch (e) { console.error(e); devices = []; }
-    renderDevicePages();
+    renderDevicePage();
     renderRecent();
   }
 
-  async function checkPerms() {
-    try { perms = await api.checkPermissions(); } catch (e) { console.error(e); perms = null; }
+  async function checkPerms(opts) {
+    try { perms = await api.checkPermissions(opts); } catch (e) { console.error(e); perms = null; }
     renderPermBanner();
-    if (page === 'local') renderLocal();
+    renderNavAlert();
+    if (page === 'settings') renderSettings();
     return perms;
   }
 
@@ -423,7 +389,8 @@
     if (typeof api.getServiceStatus !== 'function') return null;
     try { svcStatus = await api.getServiceStatus(); } catch (e) { console.error(e); svcStatus = null; }
     renderServiceBanner();
-    if (page === 'local') renderLocal();
+    renderNavAlert();
+    if (page === 'settings') renderSettings();
     return svcStatus;
   }
 
@@ -436,7 +403,8 @@
       if (r && r.ok) {
         svcStatus = r.status || await checkServiceStatus();
         renderServiceBanner();
-        if (page === 'local') renderLocal();
+        renderNavAlert();
+        if (page === 'settings') renderSettings();
         toast('系统服务已启动，现已支持锁屏/UAC 远控与 Ctrl+Alt+Del');
       } else {
         toast(errText(r, '启用系统服务失败，请以管理员身份运行安装程序'), 'err');
@@ -447,6 +415,19 @@
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '一键启用服务模式'; }
     }
+  }
+
+  function needsAttention() {
+    const platform = (state && state.platform) || api.platform;
+    if (!state || !state.allowRemote) return false;
+    if (platform === 'mac' && perms && (perms.screen !== 'granted' || !perms.accessibility)) return true;
+    if (platform === 'win' && svcStatus && svcStatus.supported && !svcStatus.available) return true;
+    return false;
+  }
+
+  function renderNavAlert() {
+    const dot = $('#nav-settings-dot');
+    if (dot) dot.classList.toggle('hidden', !needsAttention());
   }
 
   function renderServiceBanner() {
@@ -472,26 +453,30 @@
     state = s;
     trackSessions(prev, s);
     renderAll();
-    if (prev && prev.allowRemote !== s.allowRemote && s.allowRemote) checkPerms();
+    if (prev && prev.allowRemote !== s.allowRemote && s.allowRemote) {
+      const platform = s.platform || api.platform;
+      if (platform === 'mac') checkPerms();
+      else if (platform === 'win') checkServiceStatus();
+    }
   }
 
   function trackSessions(prev, s) {
     const list = Array.isArray(s.activeSessions) ? s.activeSessions : [];
     const ids = new Set(list.map((x) => x.connId));
     if (lastSessionIds === null) { lastSessionIds = new Map(list.map((x) => [x.connId, x])); return; }
+    let needRefreshDevices = false;
     list.forEach((x) => {
       if (lastSessionIds.has(x.connId)) return;
       const who = (x.peerName ? x.peerName + '（' + fmtId(x.peerId) + '）' : fmtId(x.peerId));
-      if (x.role === 'host') { addNotice('host', '设备 ' + who + ' 开始远程控制本机'); toast('设备 ' + who + ' 正在远程控制本机', 'info'); }
-      else { addNotice('controller', '已连接到设备 ' + who); loadDevices(); } // 新设备刚写入历史，立即刷新「最近连接」
+      if (x.role === 'host') toast('设备 ' + who + ' 正在远程控制本机', 'info');
+      else needRefreshDevices = true;
     });
     lastSessionIds.forEach((x, id) => {
       if (ids.has(id)) return;
-      const who = (x.peerName ? x.peerName + '（' + fmtId(x.peerId) + '）' : fmtId(x.peerId));
-      addNotice('end', '与设备 ' + who + ' 的远程会话已结束（时长 ' + duration(Date.now() - (x.startedAt || Date.now())) + '）');
-      if (x.role === 'controller') loadDevices();
+      if (x.role === 'controller') needRefreshDevices = true;
     });
     lastSessionIds = new Map(list.map((x) => [x.connId, x]));
+    if (needRefreshDevices) loadDevices();
   }
 
   /* ======================= 渲染 ======================= */
@@ -499,43 +484,51 @@
     if (!state) return;
     renderSidebar();
     renderAssist();
-    renderBadges();
+    renderSessionPill();
     renderPermBanner();
     renderServiceBanner();
-    if (page === 'local' && !editingName) renderLocal();
+    renderNavAlert();
+    if (page === 'settings' && !editingName && !editingServer) renderSettings();
   }
 
   function renderSidebar() {
-    $('#nav-local-icon').innerHTML = platIcon(state.platform || api.platform);
-    $('#nav-local-name').textContent = state.deviceName || '本机';
     const dot = $('#foot-dot');
     dot.className = 'status-dot' + (state.online ? ' on' : '');
     const foot = $('#foot-status');
-    const enc = state.serverSecure ? ' · 已加密' : state.serverInsecure ? ' · 未加密' : '';
-    foot.textContent = (state.online ? '已连接服务器' : '正在连接服务器…') + enc;
-    foot.title = state.serverSecure ? '信令经 wss://（TLS）加密传输' : state.serverInsecure ? 'ws:// 是明文连接，建议服务器配置 TLS 后改用 wss://' : '';
+    const enc = state.serverSecure ? ' · 加密' : state.serverInsecure ? ' · 明文' : '';
+    foot.textContent = (state.online ? '已连接服务器' : '连接服务器中…') + enc;
+    foot.title = state.serverSecure ? '信令经 wss://（TLS）加密传输' : state.serverInsecure ? 'ws:// 是明文连接，建议改用 wss://' : '';
     $('#foot-version').textContent = state.version ? 'v' + state.version : '';
   }
 
-  function renderBadges() {
-    const n = state && Array.isArray(state.activeSessions) ? state.activeSessions.length : 0;
-    const bs = $('#badge-sessions');
-    bs.textContent = String(n);
-    bs.classList.toggle('hidden', n === 0);
-    const unread = notices.filter((x) => !x.read).length;
-    const bn = $('#badge-notice');
-    bn.textContent = unread > 99 ? '99+' : String(unread);
-    bn.classList.toggle('hidden', unread === 0);
+  function renderSessionPill() {
+    const list = state && Array.isArray(state.activeSessions) ? state.activeSessions : [];
+    const pill = $('#btn-sessions');
+    if (!pill) return;
+    pill.classList.toggle('hidden', list.length === 0);
+    if (list.length > 0) {
+      $('#session-pill-text').textContent = list.length + ' 个进行中';
+    }
   }
 
   function renderAssist() {
     const s = state;
     $('#sw-allow').checked = !!s.allowRemote;
     $('#self-body').classList.toggle('disabled', !s.allowRemote);
+    const chip = $('#self-device-name');
+    if (chip) chip.textContent = s.deviceName || '';
 
     const idEl = $('#self-id');
-    if (s.online && s.deviceId) { idEl.textContent = fmtId(s.deviceId); idEl.classList.remove('muted'); }
-    else { idEl.textContent = '连接服务器中…'; idEl.classList.add('muted'); }
+    const copyBtn = $('#btn-copy-id');
+    if (s.online && s.deviceId) {
+      idEl.textContent = fmtId(s.deviceId);
+      idEl.classList.remove('muted');
+      if (copyBtn) copyBtn.disabled = false;
+    } else {
+      idEl.textContent = '连接服务器中…';
+      idEl.classList.add('muted');
+      if (copyBtn) copyBtn.disabled = true;
+    }
 
     $('#verify-label').textContent = VERIFY_LABEL[s.verifyMode] || VERIFY_LABEL.temp;
 
@@ -556,15 +549,15 @@
     }
 
     let hint;
-    if (s.verifyMode === 'fixed') hint = s.hasFixedPassword ? '伙伴需输入你设置的固定密码才能连接' : '请先通过右侧齿轮设置固定密码';
+    if (s.verifyMode === 'fixed') hint = s.hasFixedPassword ? '对方需输入你设置的固定密码连接' : '请点击右侧齿轮设置固定密码';
     else {
-      hint = s.refreshAfterSession ? '每次远控结束刷新' : '验证码不会自动刷新，可通过齿轮菜单手动刷新';
-      if (s.verifyMode === 'both') hint += s.hasFixedPassword ? ' · 也可使用固定密码' : ' · 尚未设置固定密码';
+      hint = s.refreshAfterSession ? '每次远控结束自动刷新' : '验证码不自动刷新，可随时手动刷新';
+      if (s.verifyMode === 'both') hint += s.hasFixedPassword ? ' · 支持固定密码' : ' · 尚未设置固定密码';
     }
-    if (s.requireConfirm) hint += ' · 连接前需本机确认';
+    if (s.requireConfirm) hint += ' · 需本机确认';
     if (s.hostLockedUntil && s.hostLockedUntil > Date.now()) {
       const t = new Date(s.hostLockedUntil);
-      hint = '验证失败次数过多，已暂停接受远程连接至 ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + ' · ' + hint;
+      hint = '验证失败过多，暂停连接至 ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes()) + ' · ' + hint;
     }
     $('#code-hint').textContent = hint;
     $('#btn-share').disabled = !s.deviceId;
@@ -583,9 +576,9 @@
     $('#perm-btn-screen').classList.toggle('hidden', !noScreen);
     $('#perm-btn-access').classList.toggle('hidden', !noAccess);
     const parts = [];
-    if (noScreen) parts.push('「屏幕录制」权限（伙伴才能看到本机画面）');
-    if (noAccess) parts.push('「辅助功能」权限（伙伴才能操作鼠标键盘）');
-    $('#perm-banner-desc').textContent = '请在系统设置中为繁星开启' + parts.join('和') + '，授权后可能需要重启应用。';
+    if (noScreen) parts.push('「屏幕录制」');
+    if (noAccess) parts.push('「辅助功能」');
+    $('#perm-banner-desc').textContent = '请在系统设置中为繁星开启' + parts.join('和') + '权限，授权后可能需要重启应用。';
   }
 
   /* ---------- 最近连接 ---------- */
@@ -597,7 +590,7 @@
     const items = sortedRecent();
     list.innerHTML = '';
     if (!items.length) {
-      list.appendChild(el('<div class="recent-empty">还没有连接记录，输入伙伴的设备 ID 开始第一次星轨互联吧</div>'));
+      list.appendChild(el('<div class="recent-empty">暂无历史连接记录，输入对方设备代码即可快速连接</div>'));
       $('#recent-more').classList.add('hidden');
       return;
     }
@@ -611,13 +604,9 @@
     });
   }
 
-  /* ---------- 设备页 ---------- */
-  function renderDevicePages() {
-    $('#nav-all-count').textContent = devices.length ? String(devices.length) : '';
-    const favCount = devices.filter((d) => d.favorite).length;
-    $('#nav-fav-count').textContent = favCount ? String(favCount) : '';
-    renderGrid('all');
-    renderGrid('fav');
+  /* ---------- 设备列表（合并全部与收藏） ---------- */
+  function updateFilterUi() {
+    $$('#device-filter button').forEach((b) => b.classList.toggle('on', b.dataset.filter === deviceFilter));
   }
 
   function matchSearch(d, q) {
@@ -626,29 +615,36 @@
     return [d.name, d.remark, d.id].some((v) => String(v || '').toLowerCase().replace(/\s+/g, '').includes(q));
   }
 
-  function renderGrid(kind) {
-    const grid = $('#grid-' + kind);
-    const base = kind === 'fav' ? devices.filter((d) => d.favorite) : devices.slice();
+  function renderDevicePage() {
+    const favCount = devices.filter((d) => d.favorite).length;
+    $('#nav-devices-count').textContent = devices.length ? String(devices.length) : '';
+    const ffc = $('#filter-fav-count');
+    if (ffc) ffc.textContent = favCount ? '(' + favCount + ')' : '';
+
+    const grid = $('#grid-devices');
+    if (!grid) return;
+    const isFav = deviceFilter === 'fav';
+    const base = isFav ? devices.filter((d) => d.favorite) : devices.slice();
     base.sort((a, b) => (Number(!!b.favorite) - Number(!!a.favorite)) || (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0));
-    const q = search[kind];
-    const list = base.filter((d) => matchSearch(d, q));
+    const list = base.filter((d) => matchSearch(d, deviceQuery));
     const online = base.filter((d) => d.online).length;
-    $('#count-' + kind).textContent = base.length ? ('共 ' + base.length + ' 台 · ' + online + ' 台在线') : '';
+    $('#count-devices').textContent = base.length ? ('共 ' + base.length + ' 台 · ' + online + ' 台在线') : '';
     grid.innerHTML = '';
+
     if (!base.length) {
-      const isFav = kind === 'fav';
       const empty = el('<div class="empty"><div class="empty-art">' + ic(isFav ? 'emptyStar' : 'emptyDevices') + '</div>' +
-        '<div class="empty-title">' + (isFav ? '还没有收藏设备' : '暂无设备') + '</div>' +
-        '<div class="empty-desc">' + (isFav ? '在「全部设备」中点击星标，常用设备会出现在这里' : '远程连接过的设备会自动出现在这里') + '</div>' +
-        '<button class="btn btn-primary" type="button">' + (isFav ? '查看全部设备' : '去连接伙伴设备') + '</button></div>');
+        '<div class="empty-title">' + (isFav ? '还没有收藏设备' : '暂无设备记录') + '</div>' +
+        '<div class="empty-desc">' + (isFav ? '点击设备卡片上的星标即可收藏常用设备' : '连接过的设备会自动保存在这里') + '</div>' +
+        '<button class="btn btn-primary" type="button">' + (isFav ? '查看全部设备' : '去连接设备') + '</button></div>');
       $('button', empty).addEventListener('click', () => {
-        if (isFav) setPage('all'); else { setPage('assist'); setTimeout(() => $('#partner-id').focus(), 50); }
+        if (isFav) { deviceFilter = 'all'; updateFilterUi(); renderDevicePage(); }
+        else { setPage('assist'); setTimeout(() => $('#partner-id').focus(), 40); }
       });
       grid.appendChild(empty);
       return;
     }
     if (!list.length) {
-      grid.appendChild(el('<div class="empty"><div class="empty-art">' + ic('emptySearch') + '</div><div class="empty-title">没有找到匹配的设备</div><div class="empty-desc">试试搜索设备名、备注或设备 ID</div></div>'));
+      grid.appendChild(el('<div class="empty"><div class="empty-art">' + ic('emptySearch') + '</div><div class="empty-title">没有找到匹配的设备</div><div class="empty-desc">试试搜索设备名、备注或设备代码</div></div>'));
       return;
     }
     list.forEach((d) => grid.appendChild(deviceCard(d)));
@@ -661,7 +657,7 @@
       '<span class="plat ' + esc(d.platform) + '">' + platIcon(d.platform) + '</span>' +
       '<div class="dc-main"><div class="dc-name" title="' + esc(deviceTitle(d)) + '">' + esc(deviceTitle(d)) + '</div>' +
       '<div class="dc-id">' + esc(fmtId(d.id)) +
-      (d.savedPassword ? ' <span class="dc-saved-pw" title="已记住密码，连接时自动验证（可在「更多」里清除）">' + ic('lock') + '</span>' : '') + '</div>' +
+      (d.savedPassword ? ' <span class="dc-saved-pw" title="已记住密码，连接时自动验证">' + ic('lock') + '</span>' : '') + '</div>' +
       (d.remark && d.name ? '<div class="dc-sub">' + esc(d.name) + ' · ' + esc(platName(d.platform)) + '</div>' : '<div class="dc-sub">' + esc(platName(d.platform)) + '</div>') +
       '</div>' +
       '<div class="dc-actions">' +
@@ -677,13 +673,13 @@
     });
     $('.more-btn', card).addEventListener('click', (e) => {
       const menu = buildMenu([
-        { icon: 'link', text: '连接', onClick: () => doConnect(d.id) },
+        { icon: 'link', text: '立即连接', onClick: () => doConnect(d.id) },
         { icon: 'edit', text: '修改备注', onClick: () => remarkDialog(d) },
-        { icon: 'copy', text: '复制设备 ID', onClick: async () => { if (await safe(api.copyText(fmtId(d.id))) === FAIL) return; toast('设备 ID 已复制'); } },
+        { icon: 'copy', text: '复制设备代码', onClick: async () => { if (await safe(api.copyText(fmtId(d.id))) === FAIL) return; toast('设备代码已复制'); } },
       ].concat(d.savedPassword ? [
         { icon: 'lock', text: '清除保存的密码', onClick: async () => {
           if (await safe(api.clearDevicePassword(d.id)) === FAIL) return;
-          toast('已清除保存的密码，下次连接需要重新输入');
+          toast('已清除保存的密码');
           loadDevices();
         } },
       ] : []).concat([
@@ -698,8 +694,8 @@
   }
 
   function remarkDialog(d) {
-    const body = el('<div><div class="form-row"><label>备注名</label><input class="input" maxlength="40" placeholder="例如：财务部-王会计"></div>' +
-      '<div class="form-help">设备 ' + esc(fmtId(d.id)) + (d.name ? '（' + esc(d.name) + '）' : '') + '，备注只保存在本机</div></div>');
+    const body = el('<div><div class="form-row"><label>备注名</label><input class="input" maxlength="40" placeholder="例如：办公室台式机"></div>' +
+      '<div class="form-help">设备 ' + esc(fmtId(d.id)) + (d.name ? '（' + esc(d.name) + '）' : '') + '，备注仅保存在本机</div></div>');
     const input = $('input', body);
     input.value = d.remark || '';
     const save = async () => {
@@ -714,7 +710,7 @@
   function removeDialog(d) {
     openModal({
       title: '删除设备记录',
-      body: '<p class="modal-text">确定从设备列表中删除「' + esc(deviceTitle(d)) + '」（' + esc(fmtId(d.id)) + '）吗？删除后可通过设备 ID 重新连接。</p>',
+      body: '<p class="modal-text">确定删除「' + esc(deviceTitle(d)) + '」（' + esc(fmtId(d.id)) + '）吗？之后仍可通过设备代码重新连接。</p>',
       actions: [{ text: '取消' }, {
         text: '删除', kind: 'danger', onClick: async () => {
           if (await safe(api.removeDevice(d.id)) === FAIL) return;
@@ -725,120 +721,213 @@
     });
   }
 
-  /* ---------- 本机页 ---------- */
+  /* ---------- 高级设置页（整合本机信息、系统服务、常规设置与关于） ---------- */
+  const SOURCE_URL = 'https://github.com/LakeMint/starry-night';
+  const UPSTREAM_URL = 'https://github.com/prompt2app/ppdesk';
+  const SCREEN_TEXT = { granted: '已授权', denied: '已拒绝', 'not-determined': '未授权', restricted: '受限制', unknown: '未知' };
   function permTag(ok, unknown) {
     if (unknown) return '<span class="tag">未知</span>';
     return ok ? '<span class="tag ok">' + ic('check').replace('class="ic"', 'class="ic" style="width:12px;height:12px"') + '已授权</span>' : '<span class="tag bad">未授权</span>';
   }
-  const SCREEN_TEXT = { granted: '已授权', denied: '已拒绝', 'not-determined': '未授权', restricted: '受限制', unknown: '未知' };
 
-  function renderLocal() {
-    const root = $('#local-root');
-    if (!state) { root.innerHTML = ''; return; }
+  function renderSettings() {
+    const root = $('#settings-root');
+    if (!root || !state) return;
     const s = state;
     const platform = s.platform || api.platform;
     const sessions = Array.isArray(s.activeSessions) ? s.activeSessions : [];
-    let permRows = '';
+    const quality = s.defaultQuality || 'balanced';
+
+    let sysRows = '';
     if (platform === 'mac') {
       const sc = perms ? perms.screen : 'unknown';
       const scOk = sc === 'granted';
-      permRows =
+      sysRows =
         '<li class="info-row"><span class="info-key">屏幕录制</span><span class="info-val">' +
         (perms ? (scOk ? permTag(true) : '<span class="tag bad">' + esc(SCREEN_TEXT[sc] || '未授权') + '</span>') : permTag(false, true)) +
-        (perms && !scOk ? '<button class="btn btn-small" data-perm="screen" type="button">去授权</button>' : '') +
-        '<span class="sub">伙伴查看本机画面需要</span></span></li>' +
+        (perms && !scOk ? '<button class="btn btn-small btn-primary" data-perm="screen" type="button">去授权</button>' : '') +
+        '<span class="sub">对方查看本机画面需要</span></span></li>' +
         '<li class="info-row"><span class="info-key">辅助功能</span><span class="info-val">' +
         (perms ? permTag(!!perms.accessibility) : permTag(false, true)) +
-        (perms && !perms.accessibility ? '<button class="btn btn-small" data-perm="accessibility" type="button">去授权</button>' : '') +
-        '<span class="sub">伙伴操作鼠标键盘需要</span></span></li>';
+        (perms && !perms.accessibility ? '<button class="btn btn-small btn-primary" data-perm="accessibility" type="button">去授权</button>' : '') +
+        '<span class="sub">对方操作鼠标键盘需要</span></span></li>';
     } else if (platform === 'win') {
       const svcOk = !!(svcStatus && svcStatus.available);
       const svcTag = !svcStatus ? '<span class="tag">检测中…</span>'
         : svcOk ? '<span class="tag ok">' + ic('check').replace('class="ic"', 'class="ic" style="width:12px;height:12px"') + '已运行（v' + esc(svcStatus.version || '3') + '）</span>'
         : '<span class="tag warn">未启用</span>';
-      permRows =
+      sysRows =
         '<li class="info-row"><span class="info-key">系统服务模式</span><span class="info-val">' + svcTag +
-        (svcStatus && !svcOk && svcStatus.exeFound ? '<button class="btn btn-small btn-primary" id="local-install-svc" type="button">一键启用服务模式</button>' : '') +
-        '<span class="sub">' + (svcOk ? '已支持锁屏键鼠操作、UAC 穿透、Ctrl+Alt+Del 与 DXGI 高速抓屏' : '未启用时，锁屏界面、UAC 及管理员窗口下无法远程操作') + '</span></span></li>' +
-        '<li class="info-row"><span class="info-key">屏幕采集</span><span class="info-val">' + permTag(!perms || perms.captureOk !== false) + '<span class="sub">Windows 常规桌面采集</span></span></li>';
+        (svcStatus && !svcOk && svcStatus.exeFound ? '<button class="btn btn-small btn-primary" id="set-install-svc" type="button">一键启用服务模式</button>' : '') +
+        '<span class="sub">' + (svcOk ? '已支持锁屏键鼠操作、UAC 穿透、Ctrl+Alt+Del 与 DXGI 高速采集' : '启用后可穿透锁屏界面、UAC 弹窗及管理员窗口') + '</span></span></li>';
     } else {
-      permRows = '<li class="info-row"><span class="info-key">系统权限</span><span class="info-val">' + permTag(true) + '<span class="sub">' + esc(platName(platform)) + ' 无需额外授权</span></span></li>';
+      sysRows = '<li class="info-row"><span class="info-key">系统权限</span><span class="info-val">' + permTag(true) + '<span class="sub">当前系统无需额外授权</span></span></li>';
     }
-    const sessionsHtml = sessions.length ? sessions.map((x) =>
-      '<div class="session-line"><span class="tag ' + (x.role === 'host' ? 'warn' : 'ok') + '">' + (x.role === 'host' ? '被控制' : '控制中') + '</span>' +
-      '<span>' + esc(x.peerName || '未知设备') + '</span><span class="sub mono">' + esc(fmtId(x.peerId)) + '</span>' +
-      '<span class="sub" data-started="' + esc(x.startedAt || '') + '">' + esc(duration(Date.now() - (x.startedAt || Date.now()))) + '</span></div>').join('') :
-      '<span class="sub">当前没有进行中的远程会话</span>';
+
+    const sessionsCard = sessions.length ? (
+      '<div class="card"><h3 class="section-title">进行中的远程会话</h3>' +
+      sessions.map((x) =>
+        '<div class="session-line"><span class="tag ' + (x.role === 'host' ? 'warn' : 'ok') + '">' + (x.role === 'host' ? '被控制' : '控制中') + '</span>' +
+        '<span>' + esc(x.peerName || '未知设备') + '</span><span class="sub mono">' + esc(fmtId(x.peerId)) + '</span>' +
+        '<span class="sub" data-started="' + esc(x.startedAt || '') + '">' + esc(duration(Date.now() - (x.startedAt || Date.now()))) + '</span></div>'
+      ).join('') + '</div>'
+    ) : '';
 
     root.innerHTML =
-      '<div class="card"><div class="local-hero">' +
-      '<span class="plat ' + esc(platform) + '">' + platIcon(platform) + '</span>' +
-      '<div style="flex:1;min-width:0">' +
-      (editingName ?
-        '<div class="local-name-edit"><input class="input" id="local-name-input" maxlength="40"><button class="btn btn-primary btn-small" id="local-name-save" type="button">保存</button><button class="btn btn-small" id="local-name-cancel" type="button">取消</button></div>' :
-        '<div class="local-name-row"><span class="local-name">' + esc(s.deviceName || '未命名设备') + '</span><button class="icon-btn" id="local-name-edit" type="button" title="修改设备名">' + ic('edit') + '</button></div>') +
-      '<div class="local-sub">伙伴连接你时会看到这个名字</div></div>' +
-      '</div></div>' +
-
-      '<div class="card"><h3 class="section-title">设备信息</h3><ul class="info-list">' +
-      '<li class="info-row"><span class="info-key">设备 ID</span><span class="info-val"><span class="mono">' + (s.deviceId ? esc(fmtId(s.deviceId)) : '尚未分配') + '</span>' +
-      (s.deviceId ? '<button class="icon-btn" id="local-copy-id" type="button" title="复制设备 ID">' + ic('copy') + '</button>' : '') + '</span></li>' +
-      '<li class="info-row"><span class="info-key">操作系统</span><span class="info-val">' + esc(platName(platform)) + '</span></li>' +
-      '<li class="info-row"><span class="info-key">应用版本</span><span class="info-val">繁星 v' + esc(s.version || '0.0.0') + '</span></li>' +
-      '<li class="info-row"><span class="info-key">信令服务器</span><span class="info-val">' +
-      (s.online ? '<span class="tag ok"><span class="status-dot on"></span>已连接</span>' : '<span class="tag warn"><span class="status-dot"></span>连接中…</span>') +
-      '<span class="sub" title="' + esc(s.serverUrl) + '">' + esc(s.serverUrl || '') + '</span>' +
-      (s.serverSecure ? '<span class="tag ok" title="信令经 wss://（TLS）加密传输">已加密</span>' : '') +
-      (s.serverInsecure ? '<span class="tag warn" title="ws:// 是明文连接，建议服务器配置 TLS 后改用 wss://">未加密</span>' : '') +
-      (s.serverUrlLocked ? '<span class="sub">（由环境变量 STARRY_NIGHT_SERVER 锁定）</span>' : '') + '</span></li>' +
-      '<li class="info-row"><span class="info-key">允许星轨互联</span><span class="info-val"><span class="switch"><input type="checkbox" id="local-allow"' + (s.allowRemote ? ' checked' : '') + '><span class="slider"></span></span>' +
-      '<span class="sub">' + (s.allowRemote ? '伙伴可凭设备 ID 和验证码连接本机' : '已关闭，任何人都无法连接本机') + '</span></span></li>' +
+      // 卡片 1：本机信息与系统权限 / 服务模式
+      '<div class="card">' +
+      '<div class="card-head" style="margin-bottom:10px"><h3 class="section-title" style="margin:0">本机与系统权限</h3>' +
+      '<button class="btn btn-small" id="set-recheck" type="button">' + ic('refresh') + '刷新状态</button></div>' +
+      '<ul class="info-list">' +
+      '<li class="info-row"><span class="info-key">本机名称</span><span class="info-val">' +
+      (editingName
+        ? '<input class="input input-sm" id="set-name-input" maxlength="40"><button class="btn btn-small btn-primary" id="set-name-save" type="button">保存</button><button class="btn btn-small" id="set-name-cancel" type="button">取消</button>'
+        : '<strong>' + esc(s.deviceName || '未命名设备') + '</strong><button class="icon-btn" id="set-name-edit" type="button" title="修改设备名称">' + ic('edit') + '</button><span class="sub">' + esc(platName(platform)) + ' · ID ' + esc(s.deviceId ? fmtId(s.deviceId) : '分配中…') + '</span>') +
+      '</span></li>' +
+      sysRows +
       '</ul></div>' +
 
-      '<div class="card"><div class="card-head"><h3 class="section-title">系统权限</h3><button class="btn btn-small" id="local-recheck" type="button">' + ic('refresh') + '检查权限</button></div><ul class="info-list">' + permRows + '</ul></div>' +
+      sessionsCard +
 
-      '<div class="card"><h3 class="section-title">当前会话</h3>' + sessionsHtml + '</div>';
+      // 卡片 2：画质、安全与常规设置
+      '<div class="card">' +
+      '<h3 class="section-title">远程控制与常规设置</h3>' +
+      '<ul class="info-list">' +
+      '<li class="info-row"><span class="info-key">默认画质</span><span class="info-val">' +
+      '<div class="segmented" id="set-quality">' +
+      ['smooth', 'balanced', 'hd', 'original'].map((q) => '<button type="button" class="' + (quality === q ? 'on' : '') + '" data-q="' + q + '">' + QUALITY_LABEL[q] + '</button>').join('') +
+      '</div><span class="sub">硬件 H.264 优先，兼顾低延迟与高清像素</span></span></li>' +
 
+      '<li class="info-row"><span class="info-key">固定密码</span><span class="info-val">' +
+      (s.hasFixedPassword ? '<span class="tag ok">已设置</span>' : '<span class="tag">未设置</span>') +
+      '<button class="btn btn-small" id="set-fixed-pw" type="button">' + (s.hasFixedPassword ? '修改 / 清除' : '设置固定密码') + '</button>' +
+      '<span class="sub">适合无人值守远程连接自己的设备</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">远控后刷新码</span><span class="info-val">' +
+      '<span class="switch small"><input type="checkbox" id="set-refresh"' + (s.refreshAfterSession ? ' checked' : '') + '><span class="slider"></span></span>' +
+      '<span class="sub">每次远程协助结束后自动更换临时验证码</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">本机确认</span><span class="info-val">' +
+      '<span class="switch small"><input type="checkbox" id="set-confirm"' + (s.requireConfirm ? ' checked' : '') + '><span class="slider"></span></span>' +
+      '<span class="sub">验证通过后仍需本机点击「允许」才开始控制</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">开机自动启动</span><span class="info-val">' +
+      '<span class="switch small"><input type="checkbox" id="set-login"' + (s.launchAtLogin ? ' checked' : '') + '><span class="slider"></span></span>' +
+      '<span class="sub">登录系统后后台静默运行，随时可被远程连接</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">远控提示条</span><span class="info-val">' +
+      '<span class="switch small"><input type="checkbox" id="set-overlay"' + (s.overlayShow !== false ? ' checked' : '') + '><span class="slider"></span></span>' +
+      '<span class="sub">被远程控制时在屏幕顶部显示状态与一键断开条</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">自动检查更新</span><span class="info-val">' +
+      '<span class="switch small"><input type="checkbox" id="set-update"' + (s.updateAutoCheck !== false ? ' checked' : '') + '><span class="slider"></span></span>' +
+      (typeof api.checkUpdate === 'function' ? '<button class="btn btn-small" id="set-check-update" type="button">立即检查</button>' : '') +
+      '<span class="sub">当前版本 v' + esc(s.version || '1.0.0') + '</span></span></li>' +
+
+      '<li class="info-row"><span class="info-key">信令服务器</span><span class="info-val" style="flex-wrap:wrap">' +
+      '<input class="input input-sm" id="set-server" style="width:260px" spellcheck="false" placeholder="wss://..." value="' + esc(s.serverUrl || '') + '"' + (s.serverUrlLocked ? ' disabled' : '') + '>' +
+      (s.serverUrlLocked ? '<span class="sub">（环境变量已锁定）</span>' : '<button class="btn btn-small" id="set-server-save" type="button">应用</button>') +
+      (s.online ? '<span class="tag ok"><span class="status-dot on"></span>已连接</span>' : '<span class="tag warn"><span class="status-dot"></span>连接中…</span>') +
+      (s.serverSecure ? '<span class="tag ok">TLS</span>' : s.serverInsecure ? '<span class="tag warn">明文</span>' : '') +
+      '</span></li>' +
+      '</ul></div>' +
+
+      // 卡片 3：关于
+      '<div class="card"><div class="about-compact">' +
+      '<span class="about-logo">' + ic('logo') + '</span>' +
+      '<div class="about-meta"><div class="about-name">繁星 Starry Night <span class="sub">v' + esc(s.version || '1.0.0') + '</span></div>' +
+      '<div class="about-sub">点对点加密远程桌面 · 开源协议 AGPL-3.0 · 基于 PPDesk 构建</div>' +
+      '<div class="about-links"><button type="button" class="link-btn" id="set-link-src">源码仓库</button><span>·</span><button type="button" class="link-btn" id="set-link-up">上游 PPDesk</button></div>' +
+      '</div></div></div>';
+
+    // 事件绑定
     if (editingName) {
-      const input = $('#local-name-input');
-      input.value = s.deviceName || '';
-      input.focus();
-      input.select();
-      const save = async () => {
-        const v = input.value.trim();
-        if (!v) { input.classList.add('invalid'); toast('设备名不能为空', 'err'); return; }
+      const inp = $('#set-name-input', root);
+      inp.value = s.deviceName || '';
+      inp.focus();
+      inp.select();
+      const saveName = async () => {
+        const v = inp.value.trim();
+        if (!v) { inp.classList.add('invalid'); toast('设备名称不能为空', 'err'); return; }
         editingName = false;
         if (await safe(api.setSettings({ deviceName: v })) === FAIL) return;
-        toast('设备名已修改');
-        renderLocal();
+        toast('设备名称已更新');
+        renderSettings();
       };
-      $('#local-name-save').addEventListener('click', save);
-      $('#local-name-cancel').addEventListener('click', () => { editingName = false; renderLocal(); });
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.isComposing) save();
-        if (e.key === 'Escape') { e.stopPropagation(); editingName = false; renderLocal(); }
+      $('#set-name-save', root).addEventListener('click', saveName);
+      $('#set-name-cancel', root).addEventListener('click', () => { editingName = false; renderSettings(); });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) saveName();
+        if (e.key === 'Escape') { e.stopPropagation(); editingName = false; renderSettings(); }
       });
     } else {
-      $('#local-name-edit').addEventListener('click', () => { editingName = true; renderLocal(); });
+      const editBtn = $('#set-name-edit', root);
+      if (editBtn) editBtn.addEventListener('click', () => { editingName = true; renderSettings(); });
     }
-    const copyBtn = $('#local-copy-id');
-    if (copyBtn) copyBtn.addEventListener('click', async () => { if (await safe(api.copyText(fmtId(s.deviceId))) === FAIL) return; toast('设备 ID 已复制'); });
-    $('#local-allow').addEventListener('change', (e) => setAllow(e.target.checked));
-    $('#local-recheck').addEventListener('click', async () => { await Promise.all([checkPerms(), checkServiceStatus()]); toast('权限与服务状态已更新', 'info'); });
-    const installSvcBtn = $('#local-install-svc');
-    if (installSvcBtn) installSvcBtn.addEventListener('click', () => enableServiceMode(installSvcBtn));
+
+    $('#set-recheck', root).addEventListener('click', async () => {
+      await Promise.all([checkPerms({ deep: true }), checkServiceStatus()]);
+      toast('状态已刷新', 'info');
+    });
+    const instBtn = $('#set-install-svc', root);
+    if (instBtn) instBtn.addEventListener('click', () => enableServiceMode(instBtn));
     $$('[data-perm]', root).forEach((b) => b.addEventListener('click', () => openPerm(b.dataset.perm)));
+
+    $('#set-quality', root).addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-q]');
+      if (!b || b.dataset.q === s.defaultQuality) return;
+      if (await safe(api.setSettings({ defaultQuality: b.dataset.q })) === FAIL) return;
+      toast('默认画质已切换为「' + QUALITY_LABEL[b.dataset.q] + '」');
+    });
+    $('#set-fixed-pw', root).addEventListener('click', () => fixedPasswordDialog(false));
+    $('#set-refresh', root).addEventListener('change', (e) => safe(api.setSettings({ refreshAfterSession: e.target.checked })));
+    $('#set-confirm', root).addEventListener('change', (e) => safe(api.setSettings({ requireConfirm: e.target.checked })));
+    $('#set-login', root).addEventListener('change', (e) => safe(api.setSettings({ launchAtLogin: e.target.checked })));
+    $('#set-overlay', root).addEventListener('change', async (e) => {
+      const ret = await safe(api.setSettings({ overlayShow: e.target.checked }));
+      if (ret === FAIL || (ret && ret.ok === false)) {
+        e.target.checked = s.overlayShow !== false;
+        if (ret && ret.error) toast(ret.error, 'err');
+      }
+    });
+    $('#set-update', root).addEventListener('change', (e) => safe(api.setSettings({ updateAutoCheck: e.target.checked })));
+    const chkUpd = $('#set-check-update', root);
+    if (chkUpd) chkUpd.addEventListener('click', checkUpdateAction);
+
+    const srvInput = $('#set-server', root);
+    const srvBtn = $('#set-server-save', root);
+    if (srvInput && srvBtn) {
+      srvInput.addEventListener('focus', () => { editingServer = true; });
+      srvInput.addEventListener('blur', () => { editingServer = false; });
+      const saveServer = async () => {
+        const url = srvInput.value.trim();
+        if (!/^wss?:\/\/[^\s/]+/i.test(url)) { srvInput.classList.add('invalid'); toast('服务器地址需以 ws:// 或 wss:// 开头', 'err'); return; }
+        srvInput.classList.remove('invalid');
+        editingServer = false;
+        if (url === s.serverUrl) { toast('地址未变化', 'info'); return; }
+        if (await safe(api.setSettings({ serverUrl: url })) === FAIL) return;
+        toast('信令服务器已更新，正在重连…');
+      };
+      srvBtn.addEventListener('click', saveServer);
+      srvInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) saveServer(); });
+    }
+    $('#set-link-src', root).addEventListener('click', () => safe(api.openExternal(SOURCE_URL), '无法打开浏览器'));
+    $('#set-link-up', root).addEventListener('click', () => safe(api.openExternal(UPSTREAM_URL), '无法打开浏览器'));
   }
 
-  /* ======================= 交互：星桥连接 ======================= */
+  /* ======================= 交互：远程控制页 ======================= */
   async function setAllow(v) {
     if (await safe(api.setAllowRemote(!!v)) === FAIL) { if (state) renderAssist(); return; }
     if (v) {
-      const p = await checkPerms();
       const platform = (state && state.platform) || api.platform;
-      if (platform === 'mac' && p && (p.screen !== 'granted' || !p.accessibility)) toast('已开启星轨互联，还需授予系统权限', 'info');
-      else toast('已允许他人星轨互联');
-    } else toast('已关闭星轨互联', 'info');
+      if (platform === 'mac') {
+        const p = await checkPerms();
+        if (p && (p.screen !== 'granted' || !p.accessibility)) toast('已开启远程控制，还需授予系统权限', 'info');
+        else toast('已允许他人远程控制本设备');
+      } else {
+        toast('已允许他人远程控制本设备');
+      }
+    } else toast('已关闭允许远程控制', 'info');
   }
 
   async function openPerm(kind) {
@@ -850,8 +939,8 @@
   function shareText() {
     const s = state;
     const id = fmtId(s.deviceId);
-    if (s.verifyMode === 'fixed') return '我的繁星设备 ID：' + id + '，验证方式：固定密码（请向我索取）';
-    return '我的繁星设备 ID：' + id + '，验证码：' + s.tempCode;
+    if (s.verifyMode === 'fixed') return '我的繁星设备代码：' + id + '，验证方式：固定密码（请向我索取）';
+    return '我的繁星设备代码：' + id + '，验证码：' + s.tempCode;
   }
 
   function verifyMenu(anchor) {
@@ -867,20 +956,19 @@
     const menu = buildMenu(['temp', 'fixed', 'both'].map((m) => ({
       text: VERIFY_LABEL[m], checked: state.verifyMode === m, onClick: () => choose(m)
     })));
-    menu.style.minWidth = '220px';
+    menu.style.minWidth = '210px';
     openPopover(anchor, menu);
   }
 
   function gearMenu(anchor) {
     const menu = buildMenu([
-      { icon: 'refresh', text: '刷新验证码', onClick: async () => { if (await safe(api.refreshTempCode()) === FAIL) return; codeVisible = true; renderAssist(); toast('验证码已刷新'); } },
+      { icon: 'refresh', text: '立即刷新验证码', onClick: async () => { if (await safe(api.refreshTempCode()) === FAIL) return; codeVisible = true; renderAssist(); toast('验证码已刷新'); } },
       { icon: 'lock', text: state.hasFixedPassword ? '修改固定密码' : '设置固定密码', onClick: () => fixedPasswordDialog(false) },
       { sep: true },
       { icon: 'timer', text: '每次远控结束刷新', toggle: { value: !!state.refreshAfterSession, onChange: (v) => safe(api.setSettings({ refreshAfterSession: v })) } },
-      { icon: 'shield', text: '需要本机确认', toggle: { value: !!state.requireConfirm, onChange: (v) => safe(api.setSettings({ requireConfirm: v })) } },
-      { note: '开启「需要本机确认」后，伙伴验证通过还需你在本机点「允许」才能开始控制。' }
+      { icon: 'shield', text: '连接前需本机确认', toggle: { value: !!state.requireConfirm, onChange: (v) => safe(api.setSettings({ requireConfirm: v })) } }
     ]);
-    menu.style.width = '260px';
+    menu.style.width = '240px';
     openPopover(anchor, menu);
   }
 
@@ -891,7 +979,7 @@
       '<div class="form-row"><label>' + (has ? '新密码' : '固定密码') + '</label><div class="pw-wrap"><input class="input" id="fp-1" type="password" maxlength="32" autocomplete="new-password" placeholder="6-32 位"><button class="icon-btn" type="button" id="fp-eye" title="显示密码">' + ic('eye') + '</button></div></div>' +
       '<div class="form-row"><label>确认密码</label><input class="input" id="fp-2" type="password" maxlength="32" autocomplete="new-password" placeholder="再次输入密码"></div>' +
       '<div class="form-error" id="fp-err"></div>' +
-      '<div class="form-help">固定密码长期有效，适合远程连接自己的设备。请不要告诉陌生人，验证时区分大小写。建议使用 10 位以上并同时开启「需要本机确认」，这样即使密码泄露，也需要你在本机点「允许」才能被控制。</div></div>');
+      '<div class="form-help">固定密码长期有效，适合无人值守远程连接自己的设备（区分大小写）。</div></div>');
     const p1 = $('#fp-1', body);
     const p2 = $('#fp-2', body);
     const err = $('#fp-err', body);
@@ -912,11 +1000,10 @@
         const m = pendingVerifyMode;
         pendingVerifyMode = null;
         if (await safe(api.setVerifyMode(m)) === FAIL) return;
-        toast('固定密码已设置，验证方式已切换为「' + VERIFY_LABEL[m] + '」');
+        toast('固定密码已设置，已切换为「' + VERIFY_LABEL[m] + '」');
       } else if (state.verifyMode === 'temp') {
-        // 只设了密码、验证方式还是「仅临时验证码」时固定密码不会生效，自动改为两者都可用
         if (await safe(api.setVerifyMode('both')) === FAIL) return;
-        toast('固定密码已设置，验证方式已改为「' + VERIFY_LABEL.both + '」');
+        toast('固定密码已设置，当前同时支持临时码与固定密码');
       } else toast(has ? '固定密码已修改' : '固定密码已设置');
       return true;
     };
@@ -927,7 +1014,7 @@
           const r = await safe(api.setFixedPassword(''));
           if (!r || !r.ok) { err.textContent = errText(r, '清除失败，请重试'); return false; }
           if (state.verifyMode !== 'temp' && await safe(api.setVerifyMode('temp')) === FAIL) return true;
-          toast('固定密码已清除，验证方式已改为「仅使用临时验证码」', 'info');
+          toast('固定密码已清除', 'info');
           return true;
         }
       });
@@ -940,7 +1027,7 @@
     p1.addEventListener('input', () => { err.textContent = ''; });
   }
 
-  /* ---------- 伙伴 ID 输入与连接 ---------- */
+  /* ---------- 伙伴代码输入与极速连接 ---------- */
   function partnerDigits() { return $('#partner-id').value.replace(/\D/g, ''); }
   function updateConnectBtn() {
     const b = $('#btn-connect');
@@ -957,23 +1044,22 @@
     let pos = 0;
     let seen = 0;
     while (pos < formatted.length && seen < digitsBefore) { if (/\d/.test(formatted[pos])) seen++; pos++; }
-    try { input.setSelectionRange(pos, pos); } catch (e) { /* 忽略 */ }
+    try { input.setSelectionRange(pos, pos); } catch (e) { /* ignore */ }
     input.classList.remove('invalid');
     updateConnectBtn();
   }
 
   async function doConnect(rawId) {
     const id = String(rawId || '').replace(/\s+/g, '');
-    if (!/^\d{9}$/.test(id)) { toast('请输入 9 位数字的设备 ID', 'err'); $('#partner-id').classList.add('invalid'); return; }
-    if (state && id === state.deviceId) { toast('不能远程连接本机，请输入伙伴的设备 ID', 'err'); return; }
+    if (!/^\d{9}$/.test(id)) { toast('请输入 9 位数字的设备代码', 'err'); $('#partner-id').classList.add('invalid'); return; }
+    if (state && id === state.deviceId) { toast('不能远程连接本机', 'err'); return; }
     const btn = $('#btn-connect');
     btn.dataset.busy = '1';
     btn.disabled = true;
     btn.textContent = '连接中…';
     try {
       const r = await api.connect(id);
-      if (r && r.ok) { toast('正在连接 ' + fmtId(id) + '，请在新窗口中输入验证码', 'info'); loadDevices(); }
-      else toast(errText(r, '连接失败，请稍后重试'), 'err');
+      if (!r || !r.ok) toast(errText(r, '连接失败，请稍后重试'), 'err');
     } catch (e) {
       console.error(e);
       toast('连接失败：' + (e && e.message ? e.message : e), 'err');
@@ -984,92 +1070,57 @@
     }
   }
 
-  /* ======================= 顶部按钮弹出层 ======================= */
+  /* ======================= 顶部弹出层 ======================= */
   function sessionsPanel(anchor) {
-    const panel = el('<div class="pop-panel"><div class="pop-head"><strong>远程会话</strong><span class="sub" style="color:#86868b;font-size:12px"></span></div><div class="pop-list"></div></div>');
+    const panel = el('<div class="pop-panel"><div class="pop-head"><strong>进行中的远程会话</strong><span class="sub" style="color:var(--text-2);font-size:12px"></span></div><div class="pop-list"></div></div>');
     const listEl = $('.pop-list', panel);
     const draw = () => {
       const list = (state && state.activeSessions) || [];
-      $('.pop-head .sub', panel).textContent = list.length ? list.length + ' 个进行中' : '';
-      if (!list.length) { listEl.innerHTML = '<div class="pop-empty">暂无进行中的远程会话</div>'; return; }
+      $('.pop-head .sub', panel).textContent = list.length ? list.length + ' 个' : '';
+      if (!list.length) { listEl.innerHTML = '<div class="pop-empty">暂无进行中的会话</div>'; return; }
       listEl.innerHTML = list.map((x) =>
         '<div class="pop-item"><span class="pi-icon">' + ic(x.role === 'host' ? 'arrowIn' : 'arrowOut') + '</span><div class="pi-text">' +
         (x.role === 'host' ? esc(x.peerName || '未知设备') + ' 正在控制本机' : '正在控制 ' + esc(x.peerName || '未知设备')) +
-        '<div class="pi-time">' + esc(fmtId(x.peerId)) + ' · 已持续 ' + esc(duration(Date.now() - (x.startedAt || Date.now()))) + '</div></div></div>').join('');
+        '<div class="pi-time">' + esc(fmtId(x.peerId)) + ' · ' + esc(duration(Date.now() - (x.startedAt || Date.now()))) + '</div></div></div>').join('');
     };
     draw();
     const pop = openPopover(anchor, panel, { align: 'right' });
     if (pop) pop.timer = setInterval(draw, 1000);
   }
 
-  function noticePanel(anchor) {
-    const panel = el('<div class="pop-panel"><div class="pop-head"><strong>通知</strong><button class="link-btn" type="button">全部已读</button></div><div class="pop-list"></div></div>');
-    const recent = sortedRecent().map((d) => ({ ts: d.lastConnectedAt, kind: 'recent', text: '连接了设备 ' + deviceTitle(d) + '（' + fmtId(d.id) + '）', read: true }));
-    const all = notices.concat(recent.filter((r) => !notices.some((n) => n.kind === 'controller' && Math.abs(n.ts - r.ts) < 120e3)))
-      .sort((a, b) => b.ts - a.ts).slice(0, 30);
-    const listEl = $('.pop-list', panel);
-    if (!all.length) listEl.innerHTML = '<div class="pop-empty">暂无通知</div>';
-    else listEl.innerHTML = all.map((n) => {
-      const iconName = n.kind === 'host' ? 'arrowIn' : n.kind === 'controller' || n.kind === 'recent' ? 'arrowOut' : n.kind === 'end' ? 'power' : 'bell';
-      return '<div class="pop-item' + (n.read ? '' : ' unread') + '"><span class="pi-icon">' + ic(iconName) + '</span><div class="pi-text">' + esc(n.text) +
-        '<div class="pi-time">' + esc(relTime(n.ts)) + '</div></div>' + (n.read ? '' : '<span class="unread-dot"></span>') + '</div>';
-    }).join('');
-    $('.pop-head .link-btn', panel).addEventListener('click', () => {
-      notices.forEach((n) => { n.read = true; });
-      saveNotices();
-      $$('.unread-dot', panel).forEach((d) => d.remove());
-    });
-    openPopover(anchor, panel, {
-      align: 'right',
-      onClose: () => { notices.forEach((n) => { n.read = true; }); saveNotices(); }
-    });
-  }
-
-  function accountPanel(anchor) {
-    const s = state || {};
-    const platform = s.platform || api.platform;
-    const panel = el('<div class="pop-panel">' +
-      '<div class="account-card"><span class="avatar">' + platIcon(platform) + '</span><div style="min-width:0">' +
-      '<div class="account-name">' + esc(s.deviceName || '本机') + '</div>' +
-      '<div class="account-id">设备 ID ' + esc(s.deviceId ? fmtId(s.deviceId) : '分配中…') + ' · ' + esc(platName(platform)) + '</div></div></div>' +
-      '<div class="account-note">繁星无需注册登录，设备 ID 就是这台电脑的身份。设备列表和收藏只保存在本机。</div>' +
-      '</div>');
-    panel.appendChild(buildMenu([
-      { icon: 'devices', text: '本机设备信息', onClick: () => setPage('local') },
-      { icon: 'copy', text: '复制设备 ID', onClick: async () => { if (!s.deviceId) { toast('设备 ID 尚未分配', 'err'); return; } if (await safe(api.copyText(fmtId(s.deviceId))) === FAIL) return; toast('设备 ID 已复制'); } }
-    ]));
-    openPopover(anchor, panel, { align: 'right' });
-  }
-
   function mainMenu(anchor) {
     const menu = buildMenu([
-      { icon: 'settings', text: '设置', onClick: settingsDialog },
-      { icon: 'info', text: '关于繁星', onClick: aboutDialog },
+      { icon: 'settings', text: '高级设置', onClick: () => setPage('settings') },
       typeof api.checkUpdate === 'function' ? { icon: 'download', text: '检查更新', onClick: checkUpdateAction } : null,
-      { icon: 'shield', text: '检查权限', onClick: permissionCheckAction },
+      { icon: 'info', text: '关于繁星', onClick: aboutDialog },
       { sep: true },
-      { icon: 'power', text: '退出', danger: true, onClick: quitApp }
+      { icon: 'power', text: '退出繁星', danger: true, onClick: quitApp }
     ].filter(Boolean));
-    menu.style.width = '200px';
+    menu.style.width = '180px';
     openPopover(anchor, menu, { align: 'right' });
   }
 
-  async function permissionCheckAction() {
-    const p = await checkPerms();
-    if (!p) { toast('无法检查权限', 'err'); return; }
-    const platform = (state && state.platform) || api.platform;
-    if (platform === 'win' && p.captureOk === false) toast('现在抓不到屏幕：通过远程桌面登录时，断开远程桌面后无法被远控。断开时请用托盘菜单「断开远程桌面（保持可被远控）」', 'err');
-    else if (platform !== 'mac' || (p.screen === 'granted' && p.accessibility)) toast('系统权限正常，可以被星轨互联');
-    else { toast('缺少系统权限，请按提示授权', 'info'); setPage('local'); }
+  function aboutDialog() {
+    const v = (state && state.version) || '1.0.0';
+    const m = openModal({
+      title: '关于繁星',
+      body: '<div class="about about-center"><span class="about-logo">' + ic('logo') + '</span><div>' +
+        '<div class="about-name">繁星 Starry Night</div>' +
+        '<div class="about-sub">版本 v' + esc(v) + ' · 点对点加密远程桌面</div></div></div>' +
+        '<p class="modal-text about-license">开源协议 AGPL-3.0 · 基于开源项目 PPDesk 构建</p>' +
+        '<p class="modal-text about-license"><button type="button" class="link-btn" id="about-source">github.com/LakeMint/starry-night</button> · <button type="button" class="link-btn" id="about-p2a">PPDesk</button></p>',
+      actions: [{ text: '好的', kind: 'primary' }]
+    });
+    $('#about-source', m.body).addEventListener('click', () => safe(api.openExternal(SOURCE_URL), '无法打开浏览器'));
+    $('#about-p2a', m.body).addEventListener('click', () => safe(api.openExternal(UPSTREAM_URL), '无法打开浏览器'));
   }
 
   function quitApp() {
     openModal({
       title: '退出繁星',
-      body: '<p class="modal-text">退出后伙伴将无法再远程连接这台电脑' + ((state && state.activeSessions && state.activeSessions.length) ? '，当前进行中的会话也会断开' : '') + '。确定退出吗？</p>',
+      body: '<p class="modal-text">退出后对方将无法远程连接本机' + ((state && state.activeSessions && state.activeSessions.length) ? '，当前进行中的会话也会断开' : '') + '。确定退出吗？</p>',
       actions: [{ text: '取消' }, {
         text: '退出', kind: 'danger', onClick: () => {
-          // app-preload 若提供 quit() 则调用；否则关闭窗口（主进程会隐藏到托盘，可从托盘菜单退出）
           if (typeof api.quit === 'function') api.quit();
           else window.close();
         }
@@ -1078,12 +1129,9 @@
   }
 
   /* ======================= 新版本提醒 ======================= */
-  // 主进程（Electron：src/main/update.js；Rust 版：starry-night-core update.rs）定时读取官网 latest.json，
-  // 有新版本时推送 {status:'available', info}；手动「检查更新」的结果（已是最新 / 失败）也经 onUpdate 推送。
-  // info = {version, current, date, notes: [最多 3 条], hasDownload}；链接由主进程打开，界面不接触地址
   const UPDATE_APP_NAME = (api && api.appName) || '繁星';
   let updateInfo = null;
-  let updateDismissed = ''; // 点了 × 的版本：本次运行不再显示（手动检查会重新显示）
+  let updateDismissed = '';
   let updateChecking = false;
 
   function renderUpdate() {
@@ -1100,7 +1148,7 @@
         (updateInfo.current ? '<span class="update-banner-cur">当前 v' + esc(updateInfo.current) + '</span>' : '') + '</div>' +
         (notes.length ? '<ul class="update-banner-notes">' + notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>' : '') +
         '<div class="update-banner-actions">' +
-          '<button class="btn btn-small btn-primary" type="button" data-update="download"' + (updateInfo.hasDownload ? '' : ' title="打开下载页"') + '>下载更新</button>' +
+          '<button class="btn btn-small btn-primary" type="button" data-update="download">下载更新</button>' +
           '<button class="btn btn-small" type="button" data-update="page">更新内容</button>' +
           '<button class="link-btn" type="button" data-update="skip">跳过此版本</button>' +
         '</div>' +
@@ -1127,143 +1175,60 @@
     if (updateChecking) return;
     updateChecking = true;
     const pending = toast('正在检查更新…', 'info');
-    // 结果经 onUpdate 推送（菜单栏「检查更新…」也走同一条路）
-    try { await api.checkUpdate(); } catch (e) { console.error(e); toast('检查更新失败，请检查网络后再试', 'err'); }
+    try { await api.checkUpdate(); } catch (e) { console.error(e); toast('检查更新失败', 'err'); }
     finally { updateChecking = false; pending.remove(); }
   }
 
   async function onUpdateAction(act) {
     const info = updateInfo;
     if (!info) return;
-    if (act === 'download' || act === 'page') {
-      safe(api.openUpdate(act), '无法打开浏览器，请稍后再试');
-    } else if (act === 'skip') {
+    if (act === 'download' || act === 'page') safe(api.openUpdate(act), '无法打开浏览器');
+    else if (act === 'skip') {
       if (await safe(api.skipUpdate(info.version)) === FAIL) return;
       updateInfo = null;
       renderUpdate();
-      toast('已跳过 v' + info.version + '，有更新的版本时会再提醒', 'info');
+      toast('已跳过 v' + info.version, 'info');
     } else if (act === 'close') {
       updateDismissed = info.version;
       renderUpdate();
     }
   }
 
-  /* ======================= 设置 / 关于 ======================= */
-  function aboutHtml(center) {
-    const v = (state && state.version) || '0.0.0';
-    return '<div class="about' + (center ? ' about-center' : '') + '"><span class="about-logo">' + ic('logo') + '</span><div>' +
-      '<div class="about-name">繁星 Starry Night</div>' +
-      '<div class="about-sub">版本 v' + esc(v) + ' · 支持 macOS 与 Windows<br>点对点加密传输画面，服务器只负责牵线，不保存验证码。</div></div></div>';
-  }
-
-  // 源码仓库地址写死在这里，不从状态或网络读取；主进程 app:openExternal 也只放行 github.com 的 https 链接
-  const SOURCE_URL = 'https://github.com/LakeMint/starry-night';
-  const UPSTREAM_URL = 'https://github.com/prompt2app/ppdesk';
-  function aboutDialog() {
-    const m = openModal({
-      title: '关于繁星',
-      body: aboutHtml(true) +
-        '<p class="modal-text about-license">开源协议 AGPL-3.0 · 可自由获取、修改和分发源代码</p>' +
-        '<p class="modal-text about-license"><button type="button" class="link-btn" id="about-source" title="' + esc(SOURCE_URL) + '">源代码：github.com/LakeMint/starry-night</button></p>' +
-        '<p class="modal-text about-license">基于开源项目 PPDesk 构建 <button type="button" class="link-btn" id="about-p2a" title="' + esc(UPSTREAM_URL) + '">查看上游项目 →</button></p>',
-      actions: [{ text: '好的', kind: 'primary' }]
-    });
-    $('#about-source', m.body).addEventListener('click', () => { safe(api.openExternal(SOURCE_URL), '无法打开浏览器，请手动访问 ' + SOURCE_URL); });
-    $('#about-p2a', m.body).addEventListener('click', () => { safe(api.openExternal(UPSTREAM_URL), '无法打开浏览器，请手动访问 ' + UPSTREAM_URL); });
-  }
-
-  function settingsDialog() {
-    const s = state;
-    let quality = s.defaultQuality || 'balanced';
-    const body = el('<div>' +
-      '<div class="form-row"><label>设备名称</label><input class="input" id="st-name" maxlength="40"><div class="form-help">伙伴连接你时看到的名字</div></div>' +
-      '<div class="form-row"><label>信令服务器地址</label><input class="input" id="st-server" spellcheck="false" placeholder="wss://ppdesk.example.com"><div class="form-help">支持 wss://（TLS 加密，公网服务器推荐，如 wss://ppdesk.example.com）和 ws://（明文，仅建议本机或局域网）。若设置了环境变量 STARRY_NIGHT_SERVER，则以环境变量为准</div></div>' +
-      '<div class="form-row"><span class="form-label">默认画质</span><div class="segmented" id="st-quality">' +
-      ['smooth', 'balanced', 'hd', 'original'].map((q) => '<button type="button" data-q="' + q + '">' + QUALITY_LABEL[q] + '</button>').join('') + '</div></div>' +
-      '<div class="form-row form-inline"><div><span class="form-label">开机自动启动</span><div class="form-help" style="margin-top:0">登录系统后在后台运行，随时可被协助</div></div>' +
-      '<span class="switch"><input type="checkbox" id="st-login"><span class="slider"></span></span></div>' +
-      '<div class="form-row form-inline"><div><span class="form-label">被远程控制时显示顶部提示条</span><div class="form-help" style="margin-top:0">关闭后，有人连进来时仍会完整显示 3 秒，之后只在' + (((state && state.platform) || api.platform) === 'mac' ? '菜单栏' : '托盘') + '图标上显示「远控中」</div></div>' +
-      '<span class="switch"><input type="checkbox" id="st-overlay"><span class="slider"></span></span></div>' +
-      '<div class="form-row form-inline"><div><span class="form-label">自动检查更新</span><div class="form-help" style="margin-top:0">启动后和每隔 12 小时看一下官网有没有新版本，有就在主界面提醒（只读取版本号，不上传任何信息）。菜单里的「检查更新」随时可用</div></div>' +
-      '<span class="switch"><input type="checkbox" id="st-update"><span class="slider"></span></span></div>' +
-      '<div class="form-error" id="st-err"></div>' +
-      '<div class="form-row"><span class="form-label">关于</span>' + aboutHtml(false) + '</div>' +
-      '</div>');
-    $('#st-name', body).value = s.deviceName || '';
-    $('#st-server', body).value = s.serverUrl || '';
-    if (s.serverUrlLocked) {
-      $('#st-server', body).disabled = true;
-      $('#st-server', body).nextElementSibling.textContent = '服务器地址已由环境变量 STARRY_NIGHT_SERVER 锁定为 ' + s.serverUrl + '，此处无法修改';
-    } else if (s.serverInsecure) {
-      $('#st-server', body).nextElementSibling.textContent = '当前为 ws:// 明文连接（非本机/局域网地址），建议服务器配置 TLS 后改用 wss://';
-    }
-    $('#st-login', body).checked = !!s.launchAtLogin;
-    $('#st-overlay', body).checked = s.overlayShow !== false;
-    $('#st-update', body).checked = s.updateAutoCheck !== false;
-    const seg = $('#st-quality', body);
-    const drawSeg = () => $$('button', seg).forEach((b) => b.classList.toggle('on', b.dataset.q === quality));
-    drawSeg();
-    seg.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { quality = b.dataset.q; drawSeg(); } });
-    const err = $('#st-err', body);
-    openModal({
-      title: '设置', wide: true, body,
-      actions: [{ text: '取消' }, {
-        text: '保存', kind: 'primary', onClick: async () => {
-          const name = $('#st-name', body).value.trim();
-          const server = $('#st-server', body).value.trim();
-          const login = $('#st-login', body).checked;
-          const overlayShow = $('#st-overlay', body).checked;
-          const updateAutoCheck = $('#st-update', body).checked;
-          if (!name) { err.textContent = '设备名称不能为空'; $('#st-name', body).classList.add('invalid'); return false; }
-          if (!/^wss?:\/\/[^\s/]+/i.test(server)) { err.textContent = '服务器地址需以 ws:// 或 wss:// 开头'; $('#st-server', body).classList.add('invalid'); return false; }
-          const partial = {};
-          if (name !== s.deviceName) partial.deviceName = name;
-          if (server !== s.serverUrl) partial.serverUrl = server;
-          if (login !== !!s.launchAtLogin) partial.launchAtLogin = login;
-          if (overlayShow !== (s.overlayShow !== false)) partial.overlayShow = overlayShow;
-          if (quality !== s.defaultQuality) partial.defaultQuality = quality;
-          if (updateAutoCheck !== (s.updateAutoCheck !== false)) partial.updateAutoCheck = updateAutoCheck;
-          if (Object.keys(partial).length) {
-            const ret = await safe(api.setSettings(partial));
-            if (ret === FAIL) return false;
-            // 被拒绝（如控制端正在操作时关闭顶部提示条）：显示原因，不关对话框
-            if (ret && ret.ok === false) { err.textContent = ret.error || '保存失败'; return false; }
-          }
-          toast('设置已保存');
-          return true;
-        }
-      }]
-    });
-  }
-
   /* ======================= 事件绑定 ======================= */
   function bind() {
     fillIcons(document);
     $$('.nav-item').forEach((n) => n.addEventListener('click', () => setPage(n.dataset.page)));
-    $$('[data-toggle-group]').forEach((h) => h.addEventListener('click', () => {
-      $('#' + h.dataset.toggleGroup).classList.toggle('collapsed');
-    }));
 
     $('#sw-allow').addEventListener('change', (e) => setAllow(e.target.checked));
     $('#btn-verify').addEventListener('click', (e) => verifyMenu(e.currentTarget));
     $('#btn-eye').addEventListener('click', () => { codeVisible = !codeVisible; renderAssist(); });
     $('#btn-gear').addEventListener('click', (e) => gearMenu(e.currentTarget));
+    $('#btn-copy-id').addEventListener('click', async () => {
+      if (!state || !state.deviceId) return;
+      if (await safe(api.copyText(fmtId(state.deviceId))) === FAIL) return;
+      toast('设备代码已复制');
+    });
     $('#btn-share').addEventListener('click', async () => {
-      if (!state || !state.deviceId) { toast('设备 ID 尚未分配，请稍候', 'err'); return; }
+      if (!state || !state.deviceId) { toast('设备代码尚未分配，请稍候', 'err'); return; }
       if (await safe(api.copyText(shareText())) === FAIL) return;
-      toast('已复制，发给伙伴即可');
+      toast('已复制设备代码和验证码');
     });
 
     const input = $('#partner-id');
     input.addEventListener('input', formatPartnerInput);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) doConnect(partnerDigits()); });
     $('#btn-connect').addEventListener('click', () => doConnect(partnerDigits()));
-    $('#recent-more').addEventListener('click', () => setPage('all'));
+    $('#recent-more').addEventListener('click', () => setPage('devices'));
 
-    ['all', 'fav'].forEach((k) => {
-      $('#search-' + k).addEventListener('input', (e) => { search[k] = e.target.value.trim(); renderGrid(k); });
-      $('#btn-refresh-' + k).addEventListener('click', async () => { await loadDevices(); toast('在线状态已刷新', 'info'); });
+    $('#device-filter').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-filter]');
+      if (!b || b.dataset.filter === deviceFilter) return;
+      deviceFilter = b.dataset.filter;
+      updateFilterUi();
+      renderDevicePage();
     });
+    $('#search-devices').addEventListener('input', (e) => { deviceQuery = e.target.value.trim(); renderDevicePage(); });
+    $('#btn-refresh-devices').addEventListener('click', async () => { await loadDevices(); toast('在线状态已刷新', 'info'); });
 
     $('#perm-btn-screen').addEventListener('click', () => openPerm('screen'));
     $('#perm-btn-access').addEventListener('click', () => openPerm('accessibility'));
@@ -1285,8 +1250,6 @@
     }
 
     $('#btn-sessions').addEventListener('click', (e) => sessionsPanel(e.currentTarget));
-    $('#btn-notice').addEventListener('click', (e) => noticePanel(e.currentTarget));
-    $('#btn-account').addEventListener('click', (e) => accountPanel(e.currentTarget));
     $('#btn-menu').addEventListener('click', (e) => mainMenu(e.currentTarget));
     $('#update-banner').addEventListener('click', (e) => {
       const b = e.target.closest('[data-update]');
@@ -1304,23 +1267,22 @@
     const platform = api.platform || 'win';
     document.body.classList.add('is-' + platform);
     bind();
-    renderBadges();
     if (typeof api.onState === 'function') api.onState(onState);
     try { onState(await api.getState()); } catch (e) { console.error(e); toast('无法读取应用状态', 'err'); }
     if (typeof api.onUpdate === 'function') api.onUpdate(onUpdateMsg);
     if (typeof api.getUpdate === 'function') {
-      // 界面打开前（如开机自启隐藏启动）已经查到的新版本
       try { const u = await api.getUpdate(); if (u && !updateInfo) { updateInfo = u; renderUpdate(); } } catch (e) { console.error(e); }
     }
-    await Promise.all([loadDevices(), checkPerms(), checkServiceStatus()]);
-    // 定时刷新设备在线状态（主进程 getDevices 时会发 presence）和相对时间
-    setInterval(() => { if (page === 'all' || page === 'fav' || page === 'assist') loadDevices(); }, 30e3);
+    const initTasks = [loadDevices(), checkServiceStatus()];
+    if (platform === 'mac') initTasks.push(checkPerms());
+    await Promise.all(initTasks);
+    setInterval(() => { if (page === 'devices' || page === 'assist') loadDevices(); }, 30e3);
     setInterval(() => {
-      if (page !== 'local') return;
+      if (page !== 'settings') return;
       $$('[data-started]').forEach((n) => { const t = Number(n.dataset.started); if (t) n.textContent = duration(Date.now() - t); });
     }, 1000);
     const startPage = QS.get('page');
-    if (startPage && PAGE_TITLE[startPage]) setPage(startPage);
+    if (startPage) setPage(startPage);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

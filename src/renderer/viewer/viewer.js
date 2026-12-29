@@ -56,6 +56,7 @@
     verifying: false,
     autoAuth: false,         // 主进程正在用保存的密码自动认证（不弹验证框）
     pc: null,
+    warmPc: null,            // 会话建立前预热的 RTCPeerConnection，消除 Chromium 首次创建 1.5~1.9s 冷启动延迟
     iceQueue: null,
     earlyIce: [],
     ctrl: null,
@@ -265,6 +266,11 @@
     st.desktopState = { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false };
     renderDesktopState();
     failPendingTransfers('连接已断开');
+    var warm = st.warmPc;
+    st.warmPc = null;
+    if (warm && warm.pc && warm.pc !== st.pc) {
+      try { warm.pc.close(); } catch (e) { /* ignore */ }
+    }
     var pc = st.pc;
     st.pc = null;
     if (pc) {
@@ -454,6 +460,21 @@
     return out.join(' ') || '无';
   }
 
+  /** 在等待信令/用户输入验证码期间提前预热 RTCPeerConnection，消除 Chromium 首次 WebRTC 初始化 1.5~1.9s 耗时 */
+  function prewarmPeerConnection(session) {
+    if (st.warmPc || st.pc || st.phase === 'ended' || !session) return;
+    try {
+      var relayFull = !!(st.relayFull || session.relayFull);
+      var iceServers = Array.isArray(session.iceServers) ? session.iceServers : [];
+      if (relayFull) iceServers = R.withoutTurn(iceServers);
+      st.warmPc = {
+        pc: new RTCPeerConnection({ iceServers: iceServers, bundlePolicy: 'max-bundle' }),
+        relayFull: relayFull
+      };
+      vlog('已提前预热 RTCPeerConnection');
+    } catch (e) { /* ignore */ }
+  }
+
   async function onOffer(data) {
     if (st.phase === 'ended') return;
     if (st.pc) { console.warn('[viewer] 重复的 offer，忽略'); return; }
@@ -465,8 +486,18 @@
     if (session && session.relayFull) st.relayFull = true;
     if (st.relayFull) iceServers = R.withoutTurn(iceServers);
     vlog('收到 offer，开始建立连接；ICE 服务器', iceServersText(iceServers));
-    // max-bundle：只收集一套候选（与被控端一致，TURN 中转分配不翻倍）
-    var pc = new RTCPeerConnection({ iceServers: iceServers, bundlePolicy: 'max-bundle' });
+    // 优先复用预热好的 PeerConnection；若中途变为 relayFull 则新建（WebRTC 栈已热，耗时 <20ms）
+    var pc = null;
+    if (st.warmPc) {
+      var warm = st.warmPc;
+      st.warmPc = null;
+      if (warm.pc && warm.relayFull === !!st.relayFull && warm.pc.signalingState === 'stable') {
+        pc = warm.pc;
+      } else if (warm.pc) {
+        try { warm.pc.close(); } catch (e) { /* ignore */ }
+      }
+    }
+    if (!pc) pc = new RTCPeerConnection({ iceServers: iceServers, bundlePolicy: 'max-bundle' });
     st.pc = pc;
     // 主进程已按 fmac 校验 offer 的 DTLS 指纹；连接建立后再用 getStats 核对 DTLS 实际握手的远端证书（纵深防御），
     // 通过前画面不显示、对方的 ctrl / file 消息排队、本端不发任何东西（主进程也不让读写剪贴板）
@@ -617,6 +648,7 @@
       sendCtrl({ t: 'quality', level: st.quality });
       if (st.codecMode && st.codecMode !== 'auto') sendCtrl({ t: 'codec', mode: st.codecMode });
       if (st.clarity !== 'auto') sendCtrl({ t: 'clarity', v: st.clarity });
+      if (!R.hideLocalPointer(st.cursorMode, st.curInFrame)) sendCtrl({ t: 'cur-mode', mode: 'local' });
       setTimer('resOld', function () {
         if (st.res.status !== 'unknown') return;
         st.res.status = 'old';
@@ -721,8 +753,14 @@
   function onResList(msg) {
     clearTimer('resOld');
     if (!msg.loading) clearTimer('resRetry');
+    if (msg.lazy) {
+      st.res.status = 'lazy';
+      st.res.data = null;
+      renderResMenu();
+      return;
+    }
     if (msg.loading) {
-      if (st.res.status === 'unknown') st.res.status = 'loading';
+      if (st.res.status === 'unknown' || st.res.status === 'lazy') st.res.status = 'loading';
     } else {
       st.res.data = {
         supported: !!msg.supported,
@@ -737,6 +775,21 @@
       };
       st.res.status = msg.supported ? 'ok' : 'unsupported';
     }
+    renderResMenu();
+  }
+
+  /** 按需拉取对方系统分辨率列表（仅在用户打开「显示」菜单时触发，避免连接瞬间跑 PowerShell） */
+  function ensureResLoaded() {
+    if (st.res.status !== 'lazy') return;
+    if (!sendCtrl({ t: 'res-get' })) return;
+    st.res.status = 'loading';
+    setTimer('resRetry', function () {
+      if (st.res.status === 'loading') {
+        st.res.status = 'unsupported';
+        st.res.data = { supported: false, reason: 'error', msg: '读取超时' };
+        renderResMenu();
+      }
+    }, RES_BUSY_MS);
     renderResMenu();
   }
 
@@ -793,7 +846,9 @@
     var r = st.res;
     var d = r.data;
     list.appendChild(menuEl('div', 'menu-title', '对方屏幕分辨率（修改对方系统设置）'));
-    if (r.status === 'unknown' || r.status === 'loading') {
+    if (r.status === 'lazy') {
+      list.appendChild(menuEl('div', 'menu-note', '展开菜单后自动读取对方支持的分辨率…'));
+    } else if (r.status === 'unknown' || r.status === 'loading') {
       list.appendChild(menuEl('div', 'menu-note', '正在读取对方支持的分辨率…'));
     } else if (r.status === 'old') {
       list.appendChild(menuEl('div', 'menu-note warn', RES_REASONS.old));
@@ -928,7 +983,7 @@
       b.title = d.name || '';
       list.appendChild(b);
     });
-    $('tb-display-label').textContent = st.displays.length > 1 ? displayName(st.currentDisplay) : '显示器';
+    $('tb-display-label').textContent = st.displays.length > 1 ? displayName(st.currentDisplay) : '显示';
   }
 
   // ================================================================ 剪贴板
@@ -958,8 +1013,10 @@
 
   function setClipSync(on) {
     st.clipSync = !!on;
-    $('btn-clip').classList.toggle('on', st.clipSync);
-    $('btn-clip').title = st.clipSync ? '剪贴板同步：已开启（点击关闭）' : '剪贴板同步：已关闭（点击开启）';
+    var item = $('act-clip-item');
+    if (item) item.classList.toggle('selected', st.clipSync);
+    var stEl = $('act-clip-state');
+    if (stEl) stEl.textContent = st.clipSync ? '已开启' : '已关闭';
     if (st.clipSync) syncClipboardToPeer();
   }
 
@@ -1272,11 +1329,17 @@
     st.cursorMode = mode;
     if (save) { try { localStorage.setItem(CURSOR_MODE_KEY, mode); } catch (e) { /* ignore */ } }
     applyPointer();
+    if (st.ctrl && st.ctrl.readyState === 'open') {
+      sendCtrl({ t: 'cur-mode', mode: R.hideLocalPointer(st.cursorMode, st.curInFrame) ? 'remote' : 'local' });
+    }
   }
 
   function onCursorCaps(msg) {
     st.curInFrame = msg.inFrame !== false;
     applyPointer();
+    if (st.ctrl && st.ctrl.readyState === 'open' && !R.hideLocalPointer(st.cursorMode, st.curInFrame)) {
+      sendCtrl({ t: 'cur-mode', mode: 'local' });
+    }
   }
 
   /** 对方光标是否是对方自己（或对方的程序）移动的：离本地最后发出的位置较远，且本地鼠标最近没在动 */
@@ -1536,8 +1599,9 @@
     var stage = $('stage');
     stage.classList.toggle('original', st.scale === 'original');
     stage.classList.toggle('fit', st.scale === 'fit');
-    $('tb-scale-label').textContent = st.scale === 'fit' ? '适应窗口' : '原始大小';
-    $('btn-scale').classList.toggle('active', st.scale === 'original');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-scale]'), function (b) {
+      b.classList.toggle('selected', b.dataset.scale === st.scale);
+    });
     if (st.scale === 'original' && video.videoWidth) {
       var dpr = window.devicePixelRatio || 1;
       video.style.width = Math.round(video.videoWidth / dpr) + 'px';
@@ -1721,7 +1785,21 @@
       var item = menuBtn.parentElement;
       var wasOpen = item.classList.contains('open');
       closeMenus();
-      if (!wasOpen) { item.classList.add('open'); clearTimer('tbHide'); }
+      if (!wasOpen) {
+        item.classList.add('open');
+        clearTimer('tbHide');
+        if (menuBtn.dataset.menu === 'display') ensureResLoaded();
+      }
+      return;
+    }
+    var sc = e.target.closest('[data-scale]');
+    if (sc) {
+      closeMenus();
+      if (sc.dataset.scale !== st.scale) {
+        st.scale = sc.dataset.scale;
+        applyScale();
+        toast(st.scale === 'fit' ? '画面已切换为「适应窗口」' : '画面已切换为「原始大小 1:1」');
+      }
       return;
     }
     var q = e.target.closest('[data-quality]');
@@ -2121,6 +2199,7 @@
       });
       $('tb-peer-name').textContent = peerLabel();
       updateTitle(st.phase === 'connecting' ? '正在连接' : '');
+      prewarmPeerConnection(s);
       return s;
     }).catch(function (e) {
       console.error('[viewer] getSession 失败', e);

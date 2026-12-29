@@ -10,7 +10,7 @@
 </head>
 <body>
   <div class="app" id="app">
-    <!-- 左侧栏 -->
+    <!-- 左侧精简三栏导航（对标 ToDesk） -->
     <aside class="sidebar">
       <div class="sidebar-top drag">
         <div class="brand">
@@ -20,41 +20,20 @@
       </div>
 
       <nav class="nav">
-        <div class="nav-group" id="group-devices">
-          <button class="nav-group-head" data-toggle-group="group-devices" type="button">
-            <span class="nav-chevron" data-icon="chevronDown"></span>
-            <span>我的设备</span>
-          </button>
-          <div class="nav-group-body">
-            <button class="nav-item" data-page="local" type="button">
-              <span class="nav-icon" id="nav-local-icon"></span>
-              <span class="nav-text" id="nav-local-name">本机</span>
-            </button>
-            <button class="nav-item" data-page="all" type="button">
-              <span class="nav-icon" data-icon="devices"></span>
-              <span class="nav-text">全部设备</span>
-              <span class="nav-count" id="nav-all-count"></span>
-            </button>
-          </div>
-        </div>
-
-        <div class="nav-group" id="group-assist">
-          <button class="nav-group-head" data-toggle-group="group-assist" type="button">
-            <span class="nav-chevron" data-icon="chevronDown"></span>
-            <span>星轨互联</span>
-          </button>
-          <div class="nav-group-body">
-            <button class="nav-item active" data-page="assist" type="button">
-              <span class="nav-icon" data-icon="assist"></span>
-              <span class="nav-text">星桥连接</span>
-            </button>
-            <button class="nav-item" data-page="fav" type="button">
-              <span class="nav-icon" data-icon="star"></span>
-              <span class="nav-text">收藏设备</span>
-              <span class="nav-count" id="nav-fav-count"></span>
-            </button>
-          </div>
-        </div>
+        <button class="nav-item active" data-page="assist" type="button">
+          <span class="nav-icon" data-icon="assist"></span>
+          <span class="nav-text">远程控制</span>
+        </button>
+        <button class="nav-item" data-page="devices" type="button">
+          <span class="nav-icon" data-icon="devices"></span>
+          <span class="nav-text">设备列表</span>
+          <span class="nav-count" id="nav-devices-count"></span>
+        </button>
+        <button class="nav-item" data-page="settings" type="button">
+          <span class="nav-icon" data-icon="settings"></span>
+          <span class="nav-text">高级设置</span>
+          <span class="nav-alert hidden" id="nav-settings-dot" title="建议检查系统服务或权限状态"></span>
+        </button>
       </nav>
 
       <div class="sidebar-foot">
@@ -67,35 +46,28 @@
     <!-- 右侧主区域 -->
     <main class="main">
       <header class="topbar drag">
-        <h1 class="page-title" id="page-title">星轨互联</h1>
-        <div class="pill-group">
-          <button class="pill-btn" id="btn-sessions" type="button" title="会话">
+        <h1 class="page-title" id="page-title">远程控制</h1>
+        <div class="topbar-actions">
+          <button class="session-pill hidden" id="btn-sessions" type="button" title="当前进行中的远程会话">
             <span data-icon="sessions"></span>
-            <span class="badge badge-blue hidden" id="badge-sessions"></span>
+            <span id="session-pill-text">1 个会话</span>
           </button>
-          <button class="pill-btn" id="btn-notice" type="button" title="通知">
-            <span data-icon="bell"></span>
-            <span class="badge hidden" id="badge-notice"></span>
-          </button>
-          <button class="pill-btn" id="btn-account" type="button" title="账号">
-            <span data-icon="user"></span>
-          </button>
-          <button class="pill-btn" id="btn-menu" type="button" title="菜单">
+          <button class="pill-btn single-pill" id="btn-menu" type="button" title="更多菜单">
             <span data-icon="menu"></span>
           </button>
         </div>
       </header>
 
       <div class="content" id="content">
-        <!-- 新版本提醒（app.js renderUpdate） -->
+        <!-- 新版本提醒 -->
         <div class="update-banner hidden" id="update-banner" role="status"></div>
 
-        <!-- mac 权限提示条 -->
+        <!-- macOS 权限提示条 -->
         <div class="perm-banner hidden" id="perm-banner">
           <span class="perm-banner-icon" data-icon="warn"></span>
           <div class="perm-banner-text">
             <strong>还差一步：授予系统权限</strong>
-            <span id="perm-banner-desc">伙伴需要「屏幕录制」权限才能看到本机画面，需要「辅助功能」权限才能操作鼠标键盘。</span>
+            <span id="perm-banner-desc">对方需要「屏幕录制」权限才能看到本机画面，需要「辅助功能」权限才能操作鼠标键盘。</span>
           </div>
           <div class="perm-banner-actions">
             <button class="btn btn-small btn-primary hidden" id="perm-btn-screen" type="button">授权屏幕录制</button>
@@ -117,21 +89,16 @@
           </div>
         </div>
 
-        <!-- 星桥连接 -->
+        <!-- 远程控制（首页一屏完整呈现，无需滚动） -->
         <section class="page active" id="page-assist">
-          <div class="starry-hero">
-            <img class="starry-hero-img" src="../assets/starry-banner.svg" alt="繁星 · 鹊桥相会" draggable="false">
-            <div class="starry-hero-overlay">
-              <div class="starry-hero-title">繁星 · Starry Night</div>
-              <div class="starry-hero-sub">隔山海，如在咫尺</div>
-            </div>
-          </div>
-
           <div class="card" id="card-self">
             <div class="card-head">
-              <h2 class="card-title">本设备</h2>
+              <div class="card-head-title">
+                <h2 class="card-title">允许控制本设备</h2>
+                <span class="device-chip" id="self-device-name"></span>
+              </div>
               <label class="allow-switch">
-                <span>允许他人星轨互联</span>
+                <span>允许远程控制</span>
                 <span class="switch">
                   <input type="checkbox" id="sw-allow">
                   <span class="slider"></span>
@@ -140,10 +107,13 @@
             </div>
             <div class="card-body self-body" id="self-body">
               <div class="self-col">
-                <div class="field-label">本设备 ID</div>
-                <div class="big-number" id="self-id">连接服务器中…</div>
+                <div class="field-label">本设备代码</div>
+                <div class="id-row">
+                  <div class="big-number" id="self-id">连接服务器中…</div>
+                  <button class="icon-btn" id="btn-copy-id" type="button" title="复制设备代码"><span data-icon="copy"></span></button>
+                </div>
               </div>
-              <div class="self-col">
+              <div class="self-col self-col-code">
                 <button class="verify-select" id="btn-verify" type="button">
                   <span>验证方式：</span><span id="verify-label">仅使用临时验证码</span>
                   <span class="verify-arrows" data-icon="updown"></span>
@@ -151,8 +121,8 @@
                 <div class="code-row">
                   <div class="big-number code-text" id="self-code">--------</div>
                   <button class="icon-btn" id="btn-eye" type="button" title="显示 / 隐藏验证码"><span data-icon="eye"></span></button>
-                  <button class="icon-btn" id="btn-gear" type="button" title="验证码设置"><span data-icon="gear"></span></button>
-                  <button class="btn btn-outline btn-share" id="btn-share" type="button">复制并分享</button>
+                  <button class="icon-btn" id="btn-gear" type="button" title="刷新与密码设置"><span data-icon="gear"></span></button>
+                  <button class="btn btn-outline btn-share" id="btn-share" type="button">复制信息</button>
                 </div>
                 <div class="hint" id="code-hint">每次远控结束刷新</div>
               </div>
@@ -161,20 +131,19 @@
 
           <div class="card" id="card-partner">
             <div class="card-head card-head-col">
-              <h2 class="card-title">连接星轨伙伴</h2>
-              <p class="card-desc">通过其他设备的【设备 ID】及【设备验证码】启动远程控制</p>
+              <h2 class="card-title">控制远程设备</h2>
+              <p class="card-desc">输入对方的 9 位设备代码，一键发起高速远程连接</p>
             </div>
             <div class="divider"></div>
             <div class="card-body">
-              <div class="field-label">伙伴的设备 ID</div>
               <div class="connect-row">
-                <input class="input input-id" id="partner-id" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="11" placeholder="请输入设备 ID">
+                <input class="input input-id" id="partner-id" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="11" placeholder="请输入 9 位设备代码">
                 <button class="btn btn-primary btn-connect" id="btn-connect" type="button" disabled>连接</button>
               </div>
               <div class="recent" id="recent-wrap">
                 <div class="recent-head">
                   <span class="field-label">最近连接</span>
-                  <button class="link-btn" id="recent-more" type="button">全部设备</button>
+                  <button class="link-btn" id="recent-more" type="button">管理设备列表 →</button>
                 </div>
                 <div class="recent-list" id="recent-list"></div>
               </div>
@@ -182,35 +151,26 @@
           </div>
         </section>
 
-        <!-- 全部设备 -->
-        <section class="page" id="page-all">
+        <!-- 设备列表（合并全部与收藏） -->
+        <section class="page" id="page-devices">
           <div class="toolbar">
+            <div class="segmented" id="device-filter">
+              <button type="button" class="on" data-filter="all">全部</button>
+              <button type="button" data-filter="fav">收藏 <span id="filter-fav-count"></span></button>
+            </div>
             <div class="search">
               <span data-icon="search"></span>
-              <input class="search-input" id="search-all" type="text" placeholder="搜索设备名、备注或 ID" spellcheck="false">
+              <input class="search-input" id="search-devices" type="text" placeholder="搜索设备名、备注或设备代码" spellcheck="false">
             </div>
-            <span class="toolbar-count" id="count-all"></span>
-            <button class="btn btn-small" id="btn-refresh-all" type="button"><span data-icon="refresh"></span>刷新状态</button>
+            <span class="toolbar-count" id="count-devices"></span>
+            <button class="btn btn-small" id="btn-refresh-devices" type="button"><span data-icon="refresh"></span>刷新</button>
           </div>
-          <div class="device-grid" id="grid-all"></div>
+          <div class="device-grid" id="grid-devices"></div>
         </section>
 
-        <!-- 收藏设备 -->
-        <section class="page" id="page-fav">
-          <div class="toolbar">
-            <div class="search">
-              <span data-icon="search"></span>
-              <input class="search-input" id="search-fav" type="text" placeholder="搜索收藏的设备" spellcheck="false">
-            </div>
-            <span class="toolbar-count" id="count-fav"></span>
-            <button class="btn btn-small" id="btn-refresh-fav" type="button"><span data-icon="refresh"></span>刷新状态</button>
-          </div>
-          <div class="device-grid" id="grid-fav"></div>
-        </section>
-
-        <!-- 本机 -->
-        <section class="page" id="page-local">
-          <div id="local-root"></div>
+        <!-- 高级设置（整合本机信息、系统服务、常规设置与关于） -->
+        <section class="page" id="page-settings">
+          <div id="settings-root"></div>
         </section>
       </div>
     </main>

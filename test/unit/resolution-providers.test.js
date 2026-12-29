@@ -4,8 +4,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../../src/main/resolution-providers');
 
-test('WIN_SCRIPT 纯 ASCII（PowerShell 5.1 按 ANSI 读无 BOM 的脚本）', () => {
+test('WIN_SCRIPT 纯 ASCII（PowerShell 5.1 按 ANSI 读无 BOM 的脚本）且 C# 类名合法', () => {
   assert.ok(/^[\x00-\x7f]*$/.test(P.WIN_SCRIPT));
+  assert.match(P.WIN_SCRIPT, /public static class StarryNightDisplay\s*\{/);
+  assert.doesNotMatch(P.WIN_SCRIPT, /Starry NightDisplay/);
 });
 
 test('报错里的中文按 \\uXXXX 转义输出、Node 端还原（中文 Windows 的 stdout 是 GBK，直接输出会乱码）', () => {

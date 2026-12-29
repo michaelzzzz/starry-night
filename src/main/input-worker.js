@@ -44,14 +44,14 @@ function findDisplay(displayId) {
  * 本机光标在某显示器上的位置（0..1）和形状：{x, y, shape?}（与主进程 host:cursor 格式一致），不在该显示器上时 null。
  * nut 取到的是注入用的坐标系（Windows 物理像素 / mac 点）。
  */
-async function cursorOn(displayId) {
+async function cursorOn(displayId, wantShape) {
   if (cfg.fake || !inj) return null;
   const n = inj.loadNut();
   if (!n) return null;
   const p = await n.mouse.getPosition();
   const d = findDisplay(displayId);
   const pos = core.cursorOnRect(p, (process.platform === 'win32' && d.phys) || d.bounds);
-  return core.cursorReply(pos, pos ? cursorShape.get() : null);
+  return core.cursorReply(pos, pos && wantShape ? cursorShape.get() : null);
 }
 
 function detach(connId, why) {
@@ -89,7 +89,7 @@ function onPortMessage(connId, entry, m) {
       toast: (msg) => { try { entry.port.postMessage({ k: 'toast', msg: String(msg) }); } catch (_) { /* ignore */ } },
     });
   } else if (m.k === 'cur' && Number.isInteger(m.id) && typeof m.d === 'string' && m.d.length <= 64) {
-    cursorOn(m.d).then(
+    cursorOn(m.d, !!m.s).then(
       (p) => { try { entry.port.postMessage({ k: 'cur', id: m.id, p }); } catch (_) { /* ignore */ } },
       () => { try { entry.port.postMessage({ k: 'cur', id: m.id, p: null, err: true }); } catch (_) { /* ignore */ } }
     );

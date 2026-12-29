@@ -25,7 +25,7 @@ using System;
 using System.Text;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-public static class Starry NightDisplay {
+public static class StarryNightDisplay {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   public struct DEVMODE {
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
@@ -107,14 +107,14 @@ public static class Starry NightDisplay {
 }
 '@
 try {
-  if (-not ('Starry NightDisplay' -as [type])) { Add-Type -TypeDefinition $src -Language CSharp }
+  if (-not ('StarryNightDisplay' -as [type])) { Add-Type -TypeDefinition $src -Language CSharp }
   if ($Action -eq 'list') {
-    [Console]::Out.Write([Starry NightDisplay]::List())
+    [Console]::Out.Write([StarryNightDisplay]::List())
   } elseif ($Action -eq 'set') {
-    'RESULT|' + [Starry NightDisplay]::Set($Device, $Width, $Height, $Hz, $Bpp)
+    'RESULT|' + [StarryNightDisplay]::Set($Device, $Width, $Height, $Hz, $Bpp)
   } elseif ($Action -eq 'restore') {
-    $r = [Starry NightDisplay]::Set($Device, $Width, $Height, $Hz, $Bpp)
-    if ($r -ne 0) { $r = [Starry NightDisplay]::Reset($Device) }
+    $r = [StarryNightDisplay]::Set($Device, $Width, $Height, $Hz, $Bpp)
+    if ($r -ne 0) { $r = [StarryNightDisplay]::Reset($Device) }
     'RESULT|' + $r
   } else {
     'ERR|unknown action'

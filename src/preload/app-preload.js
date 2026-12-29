@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('starryNight', {
   clearDevicePassword: (id) => ipcRenderer.invoke('app:clearDevicePassword', id),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
-  checkPermissions: () => ipcRenderer.invoke('app:checkPermissions'),
+  checkPermissions: (opts) => ipcRenderer.invoke('app:checkPermissions', opts),
   openPermissionSettings: (kind) => ipcRenderer.invoke('app:openPermissionSettings', kind),
   getServiceStatus: () => ipcRenderer.invoke('app:getServiceStatus'),
   installService: () => ipcRenderer.invoke('app:installService'),

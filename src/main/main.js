@@ -65,7 +65,7 @@ if (!USER_DATA_OVERRIDE && !app.requestSingleInstanceLock()) {
 const { Store, QUALITIES, VERIFY_MODES } = require('./store');
 const { Signaling } = require('./signaling');
 const { SessionManager, RENDERER_DIR, PRELOAD_DIR } = require('./session-manager');
-const { getDisplays, isFakeScreen, cursorOnDisplay } = require('./displays');
+const { getDisplays, invalidateDisplaysCache, warmDisplays, isFakeScreen, cursorOnDisplay } = require('./displays');
 const { createTray } = require('./tray');
 const cursorShape = require('./cursor-shape');
 const devflags = require('./devflags');
@@ -201,6 +201,7 @@ function isInsecureServer(url) {
 function setAllowRemote(v) {
   store.set({ allowRemote: !!v });
   if (!v && sm) sm.onAllowRemoteDisabled();
+  if (v) setTimeout(warmDisplays, 300);
   pushState();
 }
 
@@ -421,12 +422,15 @@ async function rdpToConsole() {
 }
 
 // ---------- 权限 ----------
-async function checkPermissions() {
+async function checkPermissions(opts) {
   if (!IS_MAC) {
-    // Windows 没有系统级授权，但抓屏仍可能失败（远程桌面 RDP 窗口最小化/断开、锁屏、显卡驱动等），实际试一次
-    let n = 0;
-    try { n = isFakeScreen() ? 1 : (await getDisplays()).length; } catch (e) { log('[permission] 抓屏自检失败', e && e.message); }
-    return { screen: n > 0 ? 'granted' : 'denied', accessibility: true, captureOk: n > 0 };
+    // Windows 无系统级屏幕录制弹窗权限；默认不触发 1.5s 的 desktopCapturer 阻塞枚举，仅手动深度自检时执行
+    if (opts && opts.deep && !isFakeScreen()) {
+      let n = 0;
+      try { n = (await getDisplays({ fresh: true })).length; } catch (e) { log('[permission] 抓屏自检失败', e && e.message); }
+      return { screen: n > 0 ? 'granted' : 'denied', accessibility: true, captureOk: n > 0 };
+    }
+    return { screen: 'granted', accessibility: true, captureOk: true };
   }
   let screen = 'unknown';
   let accessibility = false;
@@ -739,7 +743,7 @@ function registerIpc() {
     await shell.openExternal(url);
   });
 
-  handle('app:checkPermissions', ['app'], () => checkPermissions());
+  handle('app:checkPermissions', ['app'], (r, e, opts) => checkPermissions(opts && typeof opts === 'object' ? { deep: !!opts.deep } : undefined));
 
   handle('app:openPermissionSettings', ['app'], (r, e, kind) => {
     assert(kind === 'screen' || kind === 'accessibility' || kind === 'localNetwork');
@@ -771,6 +775,7 @@ function registerIpc() {
         const wc = e.sender;
         const sb = require('./service-bridge');
         const unwatch = sb.watchDesktop((info) => {
+          invalidateDisplaysCache();
           if (!wc || wc.isDestroyed()) {
             unwatch();
             return;
@@ -887,9 +892,9 @@ function registerIpc() {
   // ===== host =====
   handle('host:getSession', ['host'], (r) => sm.hostGetSession(r.sess));
 
-  handle('host:getDisplays', ['host'], async () => {
+  handle('host:getDisplays', ['host'], async (r, e, opts) => {
     const t0 = Date.now();
-    const list = await getDisplays();
+    const list = await getDisplays(opts && typeof opts === 'object' ? { fresh: !!opts.fresh } : undefined);
     const cost = Date.now() - t0;
     if (cost > 1500) log(`[displays] 枚举显示器用了 ${cost}ms`);
     return list.map((d) => ({
@@ -969,12 +974,12 @@ function registerIpc() {
     try { return await require('./service-bridge').wakeDisplay(); } catch (_) { return false; }
   });
 
-  // 本机光标位置（0..1）和形状（shape：'arrow' / 'text' / 'hand' / …，取不到时没有这个字段）
-  handleSoft('host:cursor', ['host'], null, (r, e, displayId) => {
+  // 本机光标位置（0..1）和形状（仅控制端显式开启「显示本机指针」wantShape=true 时才拉起 Windows 指针形状探测）
+  handleSoft('host:cursor', ['host'], null, (r, e, displayId, wantShape) => {
     if (!isStr(displayId, 64) || !sm.peerVerified(r.sess)) return null;
     const p = cursorOnDisplay(displayId);
     if (!p) return null;
-    const shape = cursorShape.get();
+    const shape = wantShape === true ? cursorShape.get() : null;
     if (shape) p.shape = shape;
     return p;
   });
@@ -1199,10 +1204,13 @@ app.whenReady().then(() => {
     // 隐藏时发一条系统通知（Windows 托盘图标常被收进「^」里看不见）
     onOverlayHidden: (why) => { if (tray) tray.notifyOverlayHidden(why); },
   });
-  // 显示器分辨率 / 缩放 / 增减变化：通知被控会话重新抓屏（尺寸变了才重建采集）
+  // 显示器分辨率 / 缩放 / 增减变化：清空缓存并通知被控会话重新抓屏（尺寸变了才重建采集）
   const { screen: electronScreen } = require('electron');
   for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) {
-    electronScreen.on(ev, () => sm.notifyDisplaysChanged(ev));
+    electronScreen.on(ev, () => {
+      invalidateDisplaysCache();
+      sm.notifyDisplaysChanged(ev);
+    });
   }
 
   signaling.on('registered', ({ deviceId, deviceKey }) => {
@@ -1256,4 +1264,7 @@ app.whenReady().then(() => {
 
   signaling.start();
   setupUpdater();
+  if (store.get('allowRemote')) {
+    setTimeout(warmDisplays, 1500);
+  }
 });

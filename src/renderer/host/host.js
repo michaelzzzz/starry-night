@@ -17,7 +17,7 @@
   // 远端光标：轮询本机光标位置，变化时经 ctrl 通道发给控制端，由控制端自己画出来。
   // 抓屏画面里不一定有光标（Windows 上光标可能不画进帧），只动鼠标时画面不变、编码器不出新帧，
   // 控制端就看不到光标在动；单独发位置不依赖视频帧率，延迟只有一个 RTT。
-  var CURSOR_POLL = 33;
+  var CURSOR_POLL = 50;
   var CAPTURE_FPS = 60;
   // 每秒看一次编码情况：编码跟不上时最后一步降分辨率（R.autoResStep）、AV1 太慢时退回 VP8（R.codecFallbackStep）
   var PERF_INTERVAL = 1000;
@@ -58,7 +58,9 @@
     codecFb: null,           // AV1 编码太慢的计数（codecFallbackStep）
     codecRetry: null,        // AV1 太慢已退回 VP8：什么时候再试 AV1（codecRetryStep）；null = 没退回
     connectedAt: 0,          // 第一次 connected 的时间（连上后 AUTO_RES.RAMP_MS 内带宽在爬坡，不因帧率低降分辨率）
-    firstCap: true,          // 首帧前压低编码器码率上限（R.FIRST_FRAME_BPS），第一次 perfTick 恢复
+    firstCap: false,         // 默认硬件 H.264 优先，首帧直接满速出图，不再人为压低前 1 秒码率
+    resRequested: false,     // 懒加载对方系统分辨率：控制端展开菜单请求时再调用系统枚举，避免连上瞬间拉起 PowerShell
+    wantCursorShape: false,  // 仅当控制端切到「显示本机指针」模式时才启用 Windows 指针形状探测（默认不启 PowerShell）
     codecWarm: null,         // 起步先用 VP8 出首帧、之后换 AV1（codecWarmStep）；null = 不在起步阶段
     moveCount: 0,            // 收到的鼠标移动次数（判断抓屏极慢用，slowCaptureStep）
     movePrev: 0,
@@ -883,7 +885,7 @@
 
   async function doSwitchDisplay(id) {
     try {
-      var fresh = await ED.getDisplays();
+      var fresh = await ED.getDisplays({ fresh: true });
       if (Array.isArray(fresh) && fresh.length) state.displays = fresh;
     } catch (e) { /* 用旧列表 */ }
     var target = state.displays.find(function (d) { return String(d.id) === String(id); });
@@ -896,7 +898,8 @@
     if (state.current) ED.input({ t: 'release-all', displayId: state.current.id });
     await recapture(target, '切换显示器');
     sendDisplays();
-    sendResList();
+    if (state.resRequested) sendResList();
+    else R.sendJson(state.ctrl, { t: 'res-list', lazy: true, displayId: target.id });
     log('已切换到显示器', target.id, target.name);
   }
 
@@ -933,7 +936,7 @@
 
   async function refreshDisplays(why) {
     if (state.closing || !state.current) return;
-    var fresh = await ED.getDisplays();
+    var fresh = await ED.getDisplays({ fresh: true });
     if (!Array.isArray(fresh) || !fresh.length) return;
     state.displays = fresh;
     var old = state.current;
@@ -950,7 +953,8 @@
       state.current = cur;
     }
     sendDisplays();
-    sendResList();
+    if (state.resRequested) sendResList();
+    else R.sendJson(state.ctrl, { t: 'res-list', lazy: true, displayId: state.current ? state.current.id : '' });
   }
 
   // ---------------------------------------------------------------- 分辨率（改对方系统分辨率）
@@ -1133,7 +1137,11 @@
         switchDisplay(msg.id);
         break;
       case 'res-get':
+        state.resRequested = true;
         sendResList();
+        break;
+      case 'cur-mode':
+        state.wantCursorShape = msg.mode === 'local';
         break;
       case 'res-set':
         setResolution(msg, false);
@@ -1199,10 +1207,9 @@
     sendCursorCaps();
     sendDisplays();
     sendDesktopState();
-    // 先告诉控制端「支持分辨率功能、正在读取」（旧版被控端不发 res-list，控制端据此判断版本），
-    // 再读列表（Windows 要跑 PowerShell，约 1~2 秒）
-    R.sendJson(state.ctrl, { t: 'res-list', loading: true });
-    sendResList();
+    // 懒加载分辨率列表：先通知控制端支持分辨率能力（lazy:true），等控制端真正点开显示/分辨率菜单再枚举，
+    // 彻底避免连上瞬间触发 Windows PowerShell + C# 编译造成首帧卡顿
+    R.sendJson(state.ctrl, { t: 'res-list', lazy: true, displayId: state.current ? state.current.id : '' });
     if (!state.ready) {
       state.ready = true;
       try { ED.sessionReady(); } catch (e) { log('sessionReady 失败', e); }
@@ -1256,7 +1263,7 @@
     if (state.fake && state.fake.cursor) { sendCursor(state.fake.cursor()); return; }
     if (!ED.getCursor) return;
     state.cursorBusy = true;
-    ED.getCursor(state.current.id).then(function (p) {
+    ED.getCursor(state.current.id, state.wantCursorShape).then(function (p) {
       state.cursorBusy = false;
       sendCursor(p && isFinite(p.x) && isFinite(p.y) ? p : null);
     }, function () { state.cursorBusy = false; });

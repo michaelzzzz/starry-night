@@ -2,6 +2,16 @@
 // 显示器枚举：desktopCapturer 源与 screen.getAllDisplays() 按 display_id 对应。
 const { desktopCapturer, screen } = require('electron');
 
+const CACHE_TTL_MS = 10000;
+let cachedDisplays = null;
+let cachedAt = 0;
+let inflightDisplays = null;
+
+function invalidateDisplaysCache() {
+  cachedDisplays = null;
+  cachedAt = 0;
+}
+
 const FAKE = require('./devflags').FAKE_SCREEN;
 const FAKE_DISPLAY = Object.freeze({
   id: 'fake-1',
@@ -127,8 +137,9 @@ function cursorOnDisplay(displayId) {
  * Windows 上抓不到屏幕时，多半是远程桌面断开了（Windows 不再渲染这个会话）：
  * 自动把会话切回本机显示器，再试一次。
  */
-async function getDisplays() {
-  // Windows 且服务模式（StarryNightService）在线并检测到锁屏/Winlogon 安全桌面时，直接优先返回服务抓屏源
+async function getDisplays(opts) {
+  const fresh = !!(opts && opts.fresh);
+  // Windows 且服务模式（StarryNightService）在线并检测到锁屏/Winlogon 安全桌面时，直接优先返回服务抓屏源（Named Pipe 耗时 <2ms）
   if (process.platform === 'win32' && !isFakeScreen()) {
     try {
       const sb = require('./service-bridge');
@@ -151,39 +162,69 @@ async function getDisplays() {
       }
     } catch (_) { /* ignore */ }
   }
-  const list = await getDisplaysOnce();
-  if (list.length || process.platform !== 'win32' || isFakeScreen()) return list;
-  let switched = false;
-  try { switched = await require('./rdp').ensureDesktop(); } catch (_) { /* ignore */ }
-  console.log('[displays] 没有可抓的屏幕，尝试把远程桌面会话切回本机显示器：', switched ? '已切换' : '未切换');
-  if (!switched) {
-    // 若 Windows 服务模式（StarryNightService）正在运行，则返回基于服务抓屏的源（支持锁屏 / Winlogon 安全桌面）
-    try {
-      const sb = require('./service-bridge');
-      if (await sb.isAvailable()) {
-        const primary = screen.getPrimaryDisplay();
-        const phys = physicalBounds(primary);
-        return [{
-          id: String(primary.id),
-          name: (primary.label && primary.label.trim()) || '锁屏桌面（服务模式）',
-          width: phys.width,
-          height: phys.height,
-          primary: true,
-          sourceId: 'service:0',
-          scaleFactor: primary.scaleFactor || 1,
-          bounds: Object.assign({}, primary.bounds),
-          physBounds: phys,
-        }];
+  if (!fresh && !isFakeScreen() && cachedDisplays && cachedDisplays.length && Date.now() - cachedAt < CACHE_TTL_MS) {
+    return cachedDisplays;
+  }
+  if (inflightDisplays) return inflightDisplays;
+  inflightDisplays = (async () => {
+    const list = await getDisplaysOnce();
+    if (list.length) {
+      if (!isFakeScreen()) {
+        cachedDisplays = list;
+        cachedAt = Date.now();
       }
-    } catch (_) { /* ignore */ }
-    return list;
+      return list;
+    }
+    if (process.platform !== 'win32' || isFakeScreen()) return list;
+    let switched = false;
+    try { switched = await require('./rdp').ensureDesktop(); } catch (_) { /* ignore */ }
+    console.log('[displays] 没有可抓的屏幕，尝试把远程桌面会话切回本机显示器：', switched ? '已切换' : '未切换');
+    if (!switched) {
+      // 若 Windows 服务模式（StarryNightService）正在运行，则返回基于服务抓屏的源（支持锁屏 / Winlogon 安全桌面）
+      try {
+        const sb = require('./service-bridge');
+        if (await sb.isAvailable()) {
+          const primary = screen.getPrimaryDisplay();
+          const phys = physicalBounds(primary);
+          return [{
+            id: String(primary.id),
+            name: (primary.label && primary.label.trim()) || '锁屏桌面（服务模式）',
+            width: phys.width,
+            height: phys.height,
+            primary: true,
+            sourceId: 'service:0',
+            scaleFactor: primary.scaleFactor || 1,
+            bounds: Object.assign({}, primary.bounds),
+            physBounds: phys,
+          }];
+        }
+      } catch (_) { /* ignore */ }
+      return list;
+    }
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 700));
+      const again = await getDisplaysOnce();
+      if (again.length) {
+        cachedDisplays = again;
+        cachedAt = Date.now();
+        return again;
+      }
+    }
+    return [];
+  })();
+  try {
+    return await inflightDisplays;
+  } finally {
+    inflightDisplays = null;
   }
-  for (let i = 0; i < 6; i++) {
-    await new Promise((r) => setTimeout(r, 700));
-    const again = await getDisplaysOnce();
-    if (again.length) return again;
-  }
-  return [];
 }
 
-module.exports = { getDisplays, findDisplay, cursorOnDisplay, isFakeScreen, setFakeSize, FAKE_DISPLAY };
+/** 后台静默预热显示器采集源缓存，让被控首连免除 desktopCapturer 1.5s 冷启动卡顿 */
+function warmDisplays() {
+  if (isFakeScreen()) return;
+  if (cachedDisplays && cachedDisplays.length && Date.now() - cachedAt < CACHE_TTL_MS) return;
+  if (inflightDisplays) return;
+  getDisplays().catch(() => {});
+}
+
+module.exports = { getDisplays, invalidateDisplaysCache, warmDisplays, findDisplay, cursorOnDisplay, isFakeScreen, setFakeSize, FAKE_DISPLAY };

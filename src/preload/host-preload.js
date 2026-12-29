@@ -81,7 +81,7 @@ function sendInput(evt) {
   ipcRenderer.send('host:input', evt);
 }
 
-function getCursor(displayId) {
+function getCursor(displayId, wantShape) {
   if (inputPort && portCursor) {
     return new Promise((resolve, reject) => {
       const id = ++cursorSeq;
@@ -90,7 +90,7 @@ function getCursor(displayId) {
       }, 1000);
       cursorWaits.set(id, { resolve, reject, timer });
       try {
-        inputPort.postMessage({ k: 'cur', id, d: String(displayId) });
+        inputPort.postMessage({ k: 'cur', id, d: String(displayId), s: wantShape ? 1 : 0 });
       } catch (e) {
         cursorWaits.delete(id);
         clearTimeout(timer);
@@ -98,12 +98,12 @@ function getCursor(displayId) {
       }
     });
   }
-  return ipcRenderer.invoke('host:cursor', displayId);
+  return ipcRenderer.invoke('host:cursor', displayId, !!wantShape);
 }
 
 contextBridge.exposeInMainWorld('starryNight', {
   getSession: () => ipcRenderer.invoke('host:getSession'),
-  getDisplays: () => ipcRenderer.invoke('host:getDisplays'),
+  getDisplays: (opts) => ipcRenderer.invoke('host:getDisplays', opts),
   getServiceDesktop: () => ipcRenderer.invoke('host:getServiceDesktop'),
   startServiceCapture: (opts) => ipcRenderer.invoke('host:startServiceCapture', opts),
   updateServiceCapture: (opts) => ipcRenderer.invoke('host:updateServiceCapture', opts),
