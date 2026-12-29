@@ -36,11 +36,8 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-// 解锁 Windows/macOS GPU 硬件 H.264/HEVC 编解码（避免部分核显/老驱动被 Chromium 黑名单挡掉后悄悄回退到 CPU 软编 OpenH264）
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
-if (process.platform === 'win32') {
-  app.commandLine.appendSwitch('enable-features', 'MediaFoundationH264CbpEncoding,MediaFoundationClearPlayback,PlatformHEVCEncoderSupport');
-}
+// 注意：不要传 --ignore-gpu-blocklist 或强制 MediaFoundationH264CbpEncoding：
+// 部分 Windows 显卡驱动已被 Chromium 列入硬编黑名单，强开会导致 MediaFoundation H.264 首帧死卡 30 秒。
 // 远程控制要「跟手」，宁可弱网时偶尔卡一下，也不要一直多等（见 docs/field-notes.md「画面与延迟」）：
 // - 接收端：WebRTC 抖动缓冲在接连有帧靠重传补齐后，会把约一个 RTT（最多 200ms）加进缓冲，60 秒没重传才撤掉，
 //   实测鼠标到画面的延迟因此多出一个 RTT。nack_limit 设得够大（计数最多到 3），这一项就不再生效。

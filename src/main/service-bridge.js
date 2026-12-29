@@ -457,7 +457,9 @@ async function writeInputCommand(cmd) {
     const timer = setTimeout(() => {
       const i = inputWaiters.indexOf(done);
       if (i !== -1) inputWaiters.splice(i, 1);
-      resolve(false);
+      // 管道卡超时立即重置连接，防止半开管道阻塞后续所有输入
+      resetInputSock();
+      done(false);
     }, 500);
     inputWaiters.push(done);
     try {

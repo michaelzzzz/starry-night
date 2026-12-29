@@ -68,17 +68,9 @@ function warmUp() {
  * isStillValid 在异步启动子进程后再确认一次。
  */
 async function attachHost(connId, wc, peerPlatform, isStillValid) {
-  // 若 Windows 系统服务模式可用，统一走主进程 input.js → StarryNightService 通道，
-  // 从而在常规桌面、管理员窗口、UAC 与 Winlogon 锁屏桌面间无缝自动穿透，零卡顿、不绕过服务通道
-  if (process.platform === 'win32' && !FAKE_INPUT) {
-    try {
-      const sb = require('./service-bridge');
-      if (await sb.isAvailable()) {
-        console.log('[input] 检测到 StarryNightService 在线，使用系统服务穿透通道（支持锁屏 / UAC / 管理员窗口）');
-        return false;
-      }
-    } catch (_) { /* ignore */ }
-  }
+  // 始终优先交付独立输入子进程（utilityProcess）：
+  // 即使 Windows 系统服务在线，也由无窗口的 utilityProcess 直接连 StarryNightService 管道注入，
+  // 彻底避免远程点击/拖动本机繁星窗口标题栏时阻塞 Electron 主进程 UI 线程导致键鼠与光标死锁！
   const u = getUtility();
   if (!u.enabled) return false;
   return u.attach(connId, wc, peerPlatform, isStillValid).catch((e) => {

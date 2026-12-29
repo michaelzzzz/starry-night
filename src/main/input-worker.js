@@ -14,6 +14,7 @@ const core = require('./input-core');
 // 指针形状（Windows：常驻 PowerShell 轮询 GetCursorInfo）也在这里取，和位置一起回给 host 页面，
 // 不依赖主进程 UI 线程；PowerShell 跟着本进程的 pid 走，本进程退出它也退出
 const cursorShape = require('./cursor-shape');
+const serviceBridge = process.platform === 'win32' ? require('./service-bridge') : null;
 
 const parent = process.parentPort;
 
@@ -59,9 +60,21 @@ function detach(connId, why) {
   if (!e) return;
   ports.delete(connId);
   // 会话结束 / 页面关闭：把仍按着的键和鼠标键全部抬起，避免系统一直认为左键按着
+  if (serviceBridge) serviceBridge.releaseAll(connId).catch(() => {});
   if (inj) inj.endSession(connId);
   try { e.port.close(); } catch (_) { /* ignore */ }
   console.log('会话输入通道关闭', connId, why);
+}
+
+// 后台定期探测 StarryNightService 状态（每 3 秒一次，永不阻塞输入主路径）
+let svcProbeTimer = null;
+function ensureServiceProbe() {
+  if (!serviceBridge || cfg.fake || svcProbeTimer) return;
+  serviceBridge.getDesktopInfo(0).catch(() => {});
+  svcProbeTimer = setInterval(() => {
+    serviceBridge.getDesktopInfo(0).catch(() => {});
+  }, 3000);
+  if (svcProbeTimer.unref) svcProbeTimer.unref();
 }
 
 // 告诉主进程「刚有远程输入」（悬浮条「隐藏」据此判断是不是控制端点的；规则与 input.js handle 一致）。按键、点击每次都报（在注入之前报，
@@ -82,11 +95,42 @@ function onPortMessage(connId, entry, m) {
     const evt = core.sanitizeInput(m.e);
     if (!evt || !inj) return;
     reportActivity(evt.t);
+    const fromPlatform = core.pickFromPlatform(evt, entry.peerPlatform);
+    const toast = (msg) => { try { entry.port.postMessage({ k: 'toast', msg: String(msg) }); } catch (_) { /* ignore */ } };
+    // Windows 系统服务在线时直接由独立输入子进程经命名管道转发至 StarryNightService：
+    // 既实现锁屏 / UAC / 管理员窗口穿透与真 Ctrl+Alt+Del，又完全不经过 Electron 主进程 UI 线程，彻底避免点标题栏死锁！
+    if (serviceBridge && !cfg.fake) {
+      if (evt.t === 'release-all') {
+        serviceBridge.releaseAll(connId).catch(() => {});
+        inj.handle(evt, { connId, displayId: evt.displayId, fromPlatform, toast });
+        return;
+      }
+      if (evt.t === 'combo' && serviceBridge.isCtrlAltDelKeys(evt.keys)) {
+        serviceBridge.isAvailable().then((avail) => {
+          if (!avail) { toast('发送 Ctrl+Alt+Del 需要启用 Windows 系统服务模式'); return; }
+          return serviceBridge.sendSas().then((ok) => {
+            if (!ok) toast('发送 Ctrl+Alt+Del 失败，请确认系统服务运行正常');
+          });
+        }).catch(() => {});
+        return;
+      }
+      if (serviceBridge.isServiceOnlineSync()) {
+        const physPos = (evt.t === 'mm' || evt.t === 'md' || evt.t === 'mu') && Number.isFinite(evt.x) && Number.isFinite(evt.y)
+          ? core.mapPointIn(findDisplay(evt.displayId), evt.x, evt.y, core.dipToPhys)
+          : null;
+        serviceBridge.sendInput(evt, { connId, fromPlatform, physPos }).then((sent) => {
+          if (!sent) inj.handle(evt, { connId, displayId: evt.displayId, fromPlatform, toast });
+        }).catch(() => {
+          inj.handle(evt, { connId, displayId: evt.displayId, fromPlatform, toast });
+        });
+        return;
+      }
+    }
     inj.handle(evt, {
       connId,
       displayId: evt.displayId,
-      fromPlatform: core.pickFromPlatform(evt, entry.peerPlatform),
-      toast: (msg) => { try { entry.port.postMessage({ k: 'toast', msg: String(msg) }); } catch (_) { /* ignore */ } },
+      fromPlatform,
+      toast,
     });
   } else if (m.k === 'cur' && Number.isInteger(m.id) && typeof m.d === 'string' && m.d.length <= 64) {
     cursorOn(m.d, !!m.s).then(
@@ -100,6 +144,7 @@ function attach(connId, port, peerPlatform) {
   detach(connId, 'replaced');
   const entry = { port, peerPlatform };
   ports.set(connId, entry);
+  ensureServiceProbe();
   port.on('message', (e) => onPortMessage(connId, entry, e.data));
   port.on('close', () => { if (ports.get(connId) === entry) detach(connId, 'port-closed'); });
   port.start();

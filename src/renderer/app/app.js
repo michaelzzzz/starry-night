@@ -796,7 +796,7 @@
       '<li class="info-row"><span class="info-key">默认画质</span><span class="info-val">' +
       '<div class="segmented" id="set-quality">' +
       ['smooth', 'balanced', 'hd', 'original'].map((q) => '<button type="button" class="' + (quality === q ? 'on' : '') + '" data-q="' + q + '">' + QUALITY_LABEL[q] + '</button>').join('') +
-      '</div><span class="sub">硬件 H.264 优先，兼顾低延迟与高清像素</span></span></li>' +
+      '</div><span class="sub">VP8 60帧优先，兼顾超低延迟与高清像素</span></span></li>' +
 
       '<li class="info-row"><span class="info-key">固定密码</span><span class="info-val">' +
       (s.hasFixedPassword ? '<span class="tag ok">已设置</span>' : '<span class="tag">未设置</span>') +

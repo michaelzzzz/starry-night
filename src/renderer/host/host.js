@@ -724,6 +724,17 @@
       var cur = R.pickVideoStats(await pc.getStats(), 'outbound');
       var prev = state.perfPrev;
       state.perfPrev = cur;
+      // 编码器挂死保护：若连上或手动切编码器后 3 秒仍 0 帧编码（如显卡 H.264 MediaFoundation 驱动卡死），立即自动切回 VP8
+      if (!state.codecNoSwitch && state.connectedAt && cur.frames === 0 && Date.now() - state.connectedAt >= 3000) {
+        if (state.codecMode === 'h264' || (cur.codec && String(cur.codec).toLowerCase() === 'video/h264')) {
+          log('检测到 H.264 编码器 3 秒无输出帧（驱动挂死），自动切回 VP8 60fps 引擎');
+          state.codecMode = 'auto';
+          state.swH264Blocked = true;
+          await useCodec(R.VIDEO_CODEC_FALLBACK, 'H.264 编码器无响应，回退 VP8');
+          toast('对方显卡 H.264 编码器无响应，已自动切回 60fps 极速引擎');
+          return;
+        }
+      }
       // 实时把当前真实编码器（GPU 硬编 / CPU 软编）同步给控制端监控面板，便于直观排查
       if (cur.frames > 0 && cur.codec) {
         var encSig = cur.codec + '|' + (cur.impl || '');
