@@ -35,6 +35,7 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
 // 远程控制要「跟手」，宁可弱网时偶尔卡一下，也不要一直多等（见 docs/field-notes.md「画面与延迟」）：
 // - 接收端：WebRTC 抖动缓冲在接连有帧靠重传补齐后，会把约一个 RTT（最多 200ms）加进缓冲，60 秒没重传才撤掉，
 //   实测鼠标到画面的延迟因此多出一个 RTT。nack_limit 设得够大（计数最多到 3），这一项就不再生效。
@@ -54,7 +55,7 @@ if (!app.commandLine.hasSwitch('force-fieldtrials')) {
   app.commandLine.appendSwitch('force-fieldtrials', FIELD_TRIALS);
 }
 // 必须与 package.json 的 build.appId 一致，否则任务栏固定图标与运行中的窗口会分成两个、系统通知也不显示
-if (process.platform === 'win32') app.setAppUserModelId('dev.prompt2app.ppdesk');
+if (process.platform === 'win32') app.setAppUserModelId('com.lakemint.starrynight');
 
 if (!USER_DATA_OVERRIDE && !app.requestSingleInstanceLock()) {
   app.quit();
@@ -745,14 +746,46 @@ function registerIpc() {
     return openPermissionSettings(kind);
   });
 
+  handle('app:getServiceStatus', ['app'], async () => {
+    if (process.platform !== 'win32') return { supported: false, available: false, installed: false, exeFound: false };
+    try { return await require('./service-bridge').getServiceStatus(); } catch (_) { return { supported: true, available: false, installed: false, exeFound: false }; }
+  });
+
+  handle('app:installService', ['app'], async () => {
+    if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持系统服务模式' };
+    try { return await require('./service-bridge').installServiceElevated(); } catch (err) {
+      return { ok: false, error: (err && err.message) || '安装服务失败' };
+    }
+  });
+
   handle('app:quit', ['app'], () => {
     setImmediate(quitApp);
   });
 
   // ===== viewer / host 共用 =====
-  on('session:subscribe', ['viewer', 'host'], (r) => {
+  on('session:subscribe', ['viewer', 'host'], (r, e) => {
     if (r.role === 'viewer') sm.viewerSubscribe(r.sess);
-    else sm.hostSubscribe(r.sess);
+    else {
+      sm.hostSubscribe(r.sess);
+      if (process.platform === 'win32' && !r.sess._desktopUnwatch) {
+        const wc = e.sender;
+        const sb = require('./service-bridge');
+        const unwatch = sb.watchDesktop((info) => {
+          if (!wc || wc.isDestroyed()) {
+            unwatch();
+            return;
+          }
+          try { wc.send('host:desktopChanged', info); } catch (_) { /* ignore */ }
+        });
+        r.sess._desktopUnwatch = unwatch;
+        wc.once('destroyed', () => {
+          if (r.sess._desktopUnwatch) {
+            r.sess._desktopUnwatch();
+            r.sess._desktopUnwatch = null;
+          }
+        });
+      }
+    }
   });
 
   on('session:sendSignal', ['viewer', 'host'], (r, e, data) => {
@@ -867,19 +900,21 @@ function registerIpc() {
       primary: d.primary,
       sourceId: d.sourceId,
       scaleFactor: d.scaleFactor,
+      physBounds: d.physBounds || null,
+      locked: !!d.locked,
     }));
   });
 
   handle('host:getServiceDesktop', ['host'], async () => {
     if (process.platform !== 'win32') return null;
-    try { return await require('./service-bridge').getDesktopInfo(); } catch (_) { return null; }
+    try { return await require('./service-bridge').getDesktopInfo(0); } catch (_) { return null; }
   });
 
   handle('host:startServiceCapture', ['host'], async (r, e, opts) => {
     if (process.platform !== 'win32') return { ok: false, err: 'unsupported' };
     const sb = require('./service-bridge');
     const wc = e.sender;
-    let pendingFrame = null;
+    let pendingFull = null;
     let flushScheduled = false;
     log('[service] 启动系统服务抓屏：', JSON.stringify(opts || {}));
     const res = await sb.startCapture(opts || {}, (frame) => {
@@ -887,14 +922,25 @@ function registerIpc() {
         sb.stopCapture().catch(() => {});
         return;
       }
-      // 主进程背压丢帧：只向渲染进程转发最新一帧，永不堆积 IPC 队列
-      pendingFrame = frame;
+      const isFull = !frame.delta || (frame.x === 0 && frame.y === 0 && frame.w === frame.width && frame.h === frame.height);
+      if (!isFull) {
+        // 局部脏矩形增量帧必须按顺序送达，避免画面局部漏绘
+        if (pendingFull) {
+          const pf = pendingFull;
+          pendingFull = null;
+          try { wc.send('host:serviceFrame', pf); } catch (_) { /* ignore */ }
+        }
+        try { wc.send('host:serviceFrame', frame); } catch (_) { /* ignore */ }
+        return;
+      }
+      // 完整帧走主进程背压丢帧，始终只转发最新一帧，永不堆积 IPC 队列
+      pendingFull = frame;
       if (flushScheduled) return;
       flushScheduled = true;
       setImmediate(() => {
         flushScheduled = false;
-        const f = pendingFrame;
-        pendingFrame = null;
+        const f = pendingFull;
+        pendingFull = null;
         if (!f || !wc || wc.isDestroyed()) return;
         try { wc.send('host:serviceFrame', f); } catch (_) { /* ignore */ }
       });
@@ -903,9 +949,24 @@ function registerIpc() {
     return res;
   });
 
+  handle('host:updateServiceCapture', ['host'], async (r, e, opts) => {
+    if (process.platform !== 'win32') return { ok: false };
+    try { return await require('./service-bridge').updateCapture(opts || {}); } catch (_) { return { ok: false }; }
+  });
+
   handle('host:stopServiceCapture', ['host'], async () => {
     if (process.platform !== 'win32') return;
     try { await require('./service-bridge').stopCapture(); } catch (_) { /* ignore */ }
+  });
+
+  handle('host:sendSas', ['host'], async () => {
+    if (process.platform !== 'win32') return false;
+    try { return await require('./service-bridge').sendSas(); } catch (_) { return false; }
+  });
+
+  handle('host:wakeDisplay', ['host'], async () => {
+    if (process.platform !== 'win32') return false;
+    try { return await require('./service-bridge').wakeDisplay(); } catch (_) { return false; }
   });
 
   // 本机光标位置（0..1）和形状（shape：'arrow' / 'text' / 'hand' / …，取不到时没有这个字段）

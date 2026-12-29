@@ -93,7 +93,7 @@ test('远端光标：0..1 坐标 → video 元素内位置，与 mapToVideo 互�
 
 // ---------------------------------------------------------------- 编码策略（0.1.9：快速滚动掉帧、流畅档先降分辨率）
 
-test('编码器优先顺序：AV1 > VP8 在前，其余（含 rtx 等辅助项）保持原顺序', () => {
+test('编码器优先顺序：硬件 H.264 > AV1 > VP9 > VP8 在前，其余（含 rtx 等辅助项）保持原顺序', () => {
   const caps = [
     { mimeType: 'video/VP8', clockRate: 90000 },
     { mimeType: 'video/rtx', clockRate: 90000, sdpFmtpLine: 'apt=96' },
@@ -103,23 +103,31 @@ test('编码器优先顺序：AV1 > VP8 在前，其余（含 rtx 等辅助项�
     { mimeType: 'video/AV1', clockRate: 90000, sdpFmtpLine: 'level-idx=5;profile=1;tier=0' },
   ];
   const out = R.orderCodecs(caps);
-  assert.deepEqual(out.map((c) => c.mimeType), ['video/AV1', 'video/AV1', 'video/VP8', 'video/rtx', 'video/VP9', 'video/H264']);
-  assert.equal(out[0].sdpFmtpLine, 'level-idx=5;profile=0;tier=0', '同一编码器的多个配置保持原顺序');
+  assert.deepEqual(out.map((c) => c.mimeType), ['video/H264', 'video/AV1', 'video/AV1', 'video/VP9', 'video/VP8', 'video/rtx']);
+  assert.equal(out[1].sdpFmtpLine, 'level-idx=5;profile=0;tier=0', '同一编码器的多个配置保持原顺序');
   assert.equal(caps[0].mimeType, 'video/VP8', '不改原数组');
-  // 没有 AV1（对方 / 本机不支持）：VP8 排最前
-  assert.equal(R.orderCodecs(caps.filter((c) => c.mimeType !== 'video/AV1'))[0].mimeType, 'video/VP8');
+  // 没有 H.264 与 AV1：VP9 / VP8 排最前
+  assert.equal(R.orderCodecs(caps.filter((c) => c.mimeType !== 'video/H264' && c.mimeType !== 'video/AV1'))[0].mimeType, 'video/VP9');
   assert.deepEqual(R.orderCodecs(null), []);
   assert.equal(R.codecName('video/AV1'), 'AV1');
+  assert.equal(R.codecName('video/H264'), 'H264');
 });
 
-test('各档优先编码器：流畅档 VP8（2 Mbps 下 AV1 成串丢帧、卡顿多），均衡 / 高清 AV1；两个都协商上以便会话中切换', () => {
-  assert.equal(R.tierCodec('smooth'), 'video/vp8');
-  assert.equal(R.tierCodec('balanced'), 'video/av1');
-  assert.equal(R.tierCodec('hd'), 'video/av1');
-  assert.deepEqual(R.codecOrderFor('smooth'), ['video/vp8', 'video/av1']);
-  assert.deepEqual(R.codecOrderFor('hd'), ['video/av1', 'video/vp8']);
+test('各档优先编码器与画质档位：默认优先硬件 H.264，支持手动切换 av1/vp8/h264，支持 original 原画档', () => {
+  assert.equal(R.tierCodec('smooth'), 'video/h264');
+  assert.equal(R.tierCodec('balanced'), 'video/h264');
+  assert.equal(R.tierCodec('hd'), 'video/h264');
+  assert.equal(R.tierCodec('original'), 'video/h264');
+  assert.equal(R.tierCodec('balanced', 'av1'), 'video/av1');
+  assert.equal(R.tierCodec('balanced', 'vp8'), 'video/vp8');
+  assert.equal(R.isQuality('original'), true);
+  assert.equal(R.QUALITY.original.noAutoRes, true);
+  assert.equal(R.isCodecMode('auto'), true);
+  assert.equal(R.isCodecMode('h264'), true);
+  assert.equal(R.isCodecMode('invalid'), false);
+  assert.deepEqual(R.codecOrderFor('hd', 'av1'), ['video/av1', 'video/h264', 'video/vp9', 'video/vp8']);
   const caps = [{ mimeType: 'video/VP8' }, { mimeType: 'video/H264' }, { mimeType: 'video/AV1' }];
-  assert.deepEqual(R.orderCodecs(caps, R.codecOrderFor('smooth')).map((c) => c.mimeType), ['video/VP8', 'video/AV1', 'video/H264']);
+  assert.deepEqual(R.orderCodecs(caps, R.codecOrderFor('smooth', 'vp8')).map((c) => c.mimeType), ['video/VP8', 'video/H264', 'video/AV1']);
 });
 
 test('三档都按屏幕内容编码，帧率和分辨率都不让 WebRTC 自己降', () => {

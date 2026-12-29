@@ -163,6 +163,14 @@
         if (kind === 'screen') screenPerm = 'granted';
         if (kind === 'accessibility') accessPerm = true;
       },
+      async getServiceStatus() {
+        await wait();
+        return { supported: platform === 'win', available: false, installed: false, exeFound: true };
+      },
+      async installService() {
+        await wait(300);
+        return { ok: true, status: { supported: true, available: true, installed: true, exeFound: true, version: '3', sas: true } };
+      },
       async getUpdate() { await wait(20); return mockUpdate && mockUpdate.version !== skippedVersion ? Object.assign({}, mockUpdate) : null; },
       async checkUpdate() {
         await wait(500);
@@ -353,6 +361,7 @@
   let state = null;
   let devices = [];
   let perms = null;
+  let svcStatus = null;
   let page = 'assist';
   let codeVisible = true;
   let pendingVerifyMode = null;
@@ -376,7 +385,7 @@
   function addNotice(kind, text) { notices.unshift({ ts: Date.now(), kind, text, read: false }); saveNotices(); }
 
   const VERIFY_LABEL = { temp: '仅使用临时验证码', fixed: '仅使用固定密码', both: '临时验证码和固定密码' };
-  const QUALITY_LABEL = { smooth: '流畅', balanced: '均衡', hd: '高清' };
+  const QUALITY_LABEL = { smooth: '流畅', balanced: '高清', hd: '超清', original: '原画' };
   const PAGE_TITLE = { assist: '星轨互联', all: '全部设备', fav: '收藏设备', local: '本机' };
 
   /* ======================= 页面切换 ======================= */
@@ -389,7 +398,7 @@
     $('#page-title').textContent = PAGE_TITLE[p];
     $('#content').scrollTop = 0;
     if (p === 'all' || p === 'fav') loadDevices();
-    if (p === 'local') { checkPerms(); renderLocal(); }
+    if (p === 'local') { checkPerms(); checkServiceStatus(); renderLocal(); }
     if (p === 'assist') renderRecent();
   }
 
@@ -408,6 +417,53 @@
     renderPermBanner();
     if (page === 'local') renderLocal();
     return perms;
+  }
+
+  async function checkServiceStatus() {
+    if (typeof api.getServiceStatus !== 'function') return null;
+    try { svcStatus = await api.getServiceStatus(); } catch (e) { console.error(e); svcStatus = null; }
+    renderServiceBanner();
+    if (page === 'local') renderLocal();
+    return svcStatus;
+  }
+
+  async function enableServiceMode(btn) {
+    if (typeof api.installService !== 'function') return;
+    if (btn) { btn.disabled = true; btn.textContent = '正在启用…'; }
+    toast('请在弹出的系统授权框中点击「是」以启用系统服务', 'info');
+    try {
+      const r = await api.installService();
+      if (r && r.ok) {
+        svcStatus = r.status || await checkServiceStatus();
+        renderServiceBanner();
+        if (page === 'local') renderLocal();
+        toast('系统服务已启动，现已支持锁屏/UAC 远控与 Ctrl+Alt+Del');
+      } else {
+        toast(errText(r, '启用系统服务失败，请以管理员身份运行安装程序'), 'err');
+        await checkServiceStatus();
+      }
+    } catch (e) {
+      toast('启用系统服务失败：' + ((e && e.message) || e), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '一键启用服务模式'; }
+    }
+  }
+
+  function renderServiceBanner() {
+    const b = $('#service-banner');
+    if (!b) return;
+    const platform = (state && state.platform) || api.platform;
+    const need = platform === 'win' && state && state.allowRemote && svcStatus && svcStatus.supported && !svcStatus.available;
+    b.classList.toggle('hidden', !need);
+    if (!need) return;
+    const btn = $('#service-btn-install');
+    if (btn) btn.classList.toggle('hidden', !svcStatus.exeFound);
+    const desc = $('#service-banner-desc');
+    if (desc) {
+      desc.textContent = svcStatus.exeFound
+        ? '启用系统服务后，对方在锁屏界面、UAC 授权框及管理员窗口下均可正常操作键盘鼠标，并支持发送 Ctrl+Alt+Del 与 DXGI 高速采集。'
+        : '当前安装包未附带系统服务程序，锁屏/UAC 下无法远程操作。请下载安装最新完整版繁星客户端。';
+    }
   }
 
   function onState(s) {
@@ -445,6 +501,7 @@
     renderAssist();
     renderBadges();
     renderPermBanner();
+    renderServiceBanner();
     if (page === 'local' && !editingName) renderLocal();
   }
 
@@ -694,6 +751,16 @@
         (perms ? permTag(!!perms.accessibility) : permTag(false, true)) +
         (perms && !perms.accessibility ? '<button class="btn btn-small" data-perm="accessibility" type="button">去授权</button>' : '') +
         '<span class="sub">伙伴操作鼠标键盘需要</span></span></li>';
+    } else if (platform === 'win') {
+      const svcOk = !!(svcStatus && svcStatus.available);
+      const svcTag = !svcStatus ? '<span class="tag">检测中…</span>'
+        : svcOk ? '<span class="tag ok">' + ic('check').replace('class="ic"', 'class="ic" style="width:12px;height:12px"') + '已运行（v' + esc(svcStatus.version || '3') + '）</span>'
+        : '<span class="tag warn">未启用</span>';
+      permRows =
+        '<li class="info-row"><span class="info-key">系统服务模式</span><span class="info-val">' + svcTag +
+        (svcStatus && !svcOk && svcStatus.exeFound ? '<button class="btn btn-small btn-primary" id="local-install-svc" type="button">一键启用服务模式</button>' : '') +
+        '<span class="sub">' + (svcOk ? '已支持锁屏键鼠操作、UAC 穿透、Ctrl+Alt+Del 与 DXGI 高速抓屏' : '未启用时，锁屏界面、UAC 及管理员窗口下无法远程操作') + '</span></span></li>' +
+        '<li class="info-row"><span class="info-key">屏幕采集</span><span class="info-val">' + permTag(!perms || perms.captureOk !== false) + '<span class="sub">Windows 常规桌面采集</span></span></li>';
     } else {
       permRows = '<li class="info-row"><span class="info-key">系统权限</span><span class="info-val">' + permTag(true) + '<span class="sub">' + esc(platName(platform)) + ' 无需额外授权</span></span></li>';
     }
@@ -757,7 +824,9 @@
     const copyBtn = $('#local-copy-id');
     if (copyBtn) copyBtn.addEventListener('click', async () => { if (await safe(api.copyText(fmtId(s.deviceId))) === FAIL) return; toast('设备 ID 已复制'); });
     $('#local-allow').addEventListener('change', (e) => setAllow(e.target.checked));
-    $('#local-recheck').addEventListener('click', async () => { await checkPerms(); toast('权限状态已更新', 'info'); });
+    $('#local-recheck').addEventListener('click', async () => { await Promise.all([checkPerms(), checkServiceStatus()]); toast('权限与服务状态已更新', 'info'); });
+    const installSvcBtn = $('#local-install-svc');
+    if (installSvcBtn) installSvcBtn.addEventListener('click', () => enableServiceMode(installSvcBtn));
     $$('[data-perm]', root).forEach((b) => b.addEventListener('click', () => openPerm(b.dataset.perm)));
   }
 
@@ -1088,19 +1157,19 @@
   }
 
   // 源码仓库地址写死在这里，不从状态或网络读取；主进程 app:openExternal 也只放行 github.com 的 https 链接
-  const SOURCE_URL = 'https://github.com/prompt2app/ppdesk';
-  const P2A_URL = 'https://prompt2app.dev/builder/?ref=ppdesk';
+  const SOURCE_URL = 'https://github.com/LakeMint/starry-night';
+  const UPSTREAM_URL = 'https://github.com/prompt2app/ppdesk';
   function aboutDialog() {
     const m = openModal({
-      title: '关于',
+      title: '关于繁星',
       body: aboutHtml(true) +
         '<p class="modal-text about-license">开源协议 AGPL-3.0 · 可自由获取、修改和分发源代码</p>' +
-        '<p class="modal-text about-license"><button type="button" class="link-btn" id="about-source" title="' + esc(SOURCE_URL) + '">源代码：github.com/prompt2app/ppdesk</button></p>' +
-        '<p class="modal-text about-license">繁星是用 Prompt2App 说一句话生成的，你也可以做一个自己的软件 <button type="button" class="link-btn" id="about-p2a" title="' + esc(P2A_URL) + '">去试试 →</button></p>',
+        '<p class="modal-text about-license"><button type="button" class="link-btn" id="about-source" title="' + esc(SOURCE_URL) + '">源代码：github.com/LakeMint/starry-night</button></p>' +
+        '<p class="modal-text about-license">基于开源项目 PPDesk 构建 <button type="button" class="link-btn" id="about-p2a" title="' + esc(UPSTREAM_URL) + '">查看上游项目 →</button></p>',
       actions: [{ text: '好的', kind: 'primary' }]
     });
     $('#about-source', m.body).addEventListener('click', () => { safe(api.openExternal(SOURCE_URL), '无法打开浏览器，请手动访问 ' + SOURCE_URL); });
-    $('#about-p2a', m.body).addEventListener('click', () => { safe(api.openExternal(P2A_URL), '无法打开浏览器，请手动访问 ' + P2A_URL); });
+    $('#about-p2a', m.body).addEventListener('click', () => { safe(api.openExternal(UPSTREAM_URL), '无法打开浏览器，请手动访问 ' + UPSTREAM_URL); });
   }
 
   function settingsDialog() {
@@ -1110,7 +1179,7 @@
       '<div class="form-row"><label>设备名称</label><input class="input" id="st-name" maxlength="40"><div class="form-help">伙伴连接你时看到的名字</div></div>' +
       '<div class="form-row"><label>信令服务器地址</label><input class="input" id="st-server" spellcheck="false" placeholder="wss://ppdesk.example.com"><div class="form-help">支持 wss://（TLS 加密，公网服务器推荐，如 wss://ppdesk.example.com）和 ws://（明文，仅建议本机或局域网）。若设置了环境变量 STARRY_NIGHT_SERVER，则以环境变量为准</div></div>' +
       '<div class="form-row"><span class="form-label">默认画质</span><div class="segmented" id="st-quality">' +
-      ['smooth', 'balanced', 'hd'].map((q) => '<button type="button" data-q="' + q + '">' + QUALITY_LABEL[q] + '</button>').join('') + '</div></div>' +
+      ['smooth', 'balanced', 'hd', 'original'].map((q) => '<button type="button" data-q="' + q + '">' + QUALITY_LABEL[q] + '</button>').join('') + '</div></div>' +
       '<div class="form-row form-inline"><div><span class="form-label">开机自动启动</span><div class="form-help" style="margin-top:0">登录系统后在后台运行，随时可被协助</div></div>' +
       '<span class="switch"><input type="checkbox" id="st-login"><span class="slider"></span></span></div>' +
       '<div class="form-row form-inline"><div><span class="form-label">被远程控制时显示顶部提示条</span><div class="form-help" style="margin-top:0">关闭后，有人连进来时仍会完整显示 3 秒，之后只在' + (((state && state.platform) || api.platform) === 'mac' ? '菜单栏' : '托盘') + '图标上显示「远控中」</div></div>' +
@@ -1204,6 +1273,17 @@
       else toast('仍缺少权限，授权后可能需要重启应用', 'info');
     });
 
+    const svcInstallBtn = $('#service-btn-install');
+    if (svcInstallBtn) svcInstallBtn.addEventListener('click', () => enableServiceMode(svcInstallBtn));
+    const svcRecheckBtn = $('#service-btn-recheck');
+    if (svcRecheckBtn) {
+      svcRecheckBtn.addEventListener('click', async () => {
+        const st = await checkServiceStatus();
+        if (st && st.available) toast('系统服务运行正常');
+        else toast('系统服务仍未运行，请点击「一键启用服务模式」', 'info');
+      });
+    }
+
     $('#btn-sessions').addEventListener('click', (e) => sessionsPanel(e.currentTarget));
     $('#btn-notice').addEventListener('click', (e) => noticePanel(e.currentTarget));
     $('#btn-account').addEventListener('click', (e) => accountPanel(e.currentTarget));
@@ -1232,7 +1312,7 @@
       // 界面打开前（如开机自启隐藏启动）已经查到的新版本
       try { const u = await api.getUpdate(); if (u && !updateInfo) { updateInfo = u; renderUpdate(); } } catch (e) { console.error(e); }
     }
-    await Promise.all([loadDevices(), checkPerms()]);
+    await Promise.all([loadDevices(), checkPerms(), checkServiceStatus()]);
     // 定时刷新设备在线状态（主进程 getDevices 时会发 presence）和相对时间
     setInterval(() => { if (page === 'all' || page === 'fav' || page === 'assist') loadDevices(); }, 30e3);
     setInterval(() => {

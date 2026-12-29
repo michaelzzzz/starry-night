@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('starryNight', {
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   checkPermissions: () => ipcRenderer.invoke('app:checkPermissions'),
   openPermissionSettings: (kind) => ipcRenderer.invoke('app:openPermissionSettings', kind),
+  getServiceStatus: () => ipcRenderer.invoke('app:getServiceStatus'),
+  installService: () => ipcRenderer.invoke('app:installService'),
   quit: () => ipcRenderer.invoke('app:quit'),
   // 新版本提醒（见 src/main/update.js）
   getUpdate: () => ipcRenderer.invoke('app:getUpdate'),

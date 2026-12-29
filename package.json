@@ -24,7 +24,7 @@
     "dist:mac": "npm run -s notices && electron-builder --mac --publish never && node scripts/verify-mac-sign.js",
     "dist:win": "npm run -s notices && electron-builder --win --x64 --publish never",
     "dist:win:service": "npm run -s notices && electron-builder --win --x64 --publish never -c.nsis.perMachine=true",
-    "build:win-service": "cl /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /MT native\\win-service\\starry-night-service.cpp user32.lib gdi32.lib gdiplus.lib ole32.lib advapi32.lib wtsapi32.lib /Fe:native\\win-service\\starry-night-service.exe",
+    "build:win-service": "cl /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /MT native\\win-service\\starry-night-service.cpp user32.lib gdi32.lib advapi32.lib wtsapi32.lib d3d11.lib dxgi.lib /Fe:native\\win-service\\starry-night-service.exe",
     "dist": "npm run -s notices && electron-builder --mac --win",
     "dist:win:zip": "npm run -s notices && electron-builder --win zip --x64",
     "verify:mac-sign": "node scripts/verify-mac-sign.js",
@@ -94,10 +94,10 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "identity": "-",
       "extendInfo": {
-        "NSScreenCaptureUsageDescription": "PP远程需要录制屏幕，才能把本机画面发送给正在协助你的伙伴。",
-        "NSAppleEventsUsageDescription": "PP远程需要控制键盘和鼠标，伙伴才能远程操作本机。",
-        "NSAccessibilityUsageDescription": "PP远程需要辅助功能权限，伙伴才能远程操作本机的键盘和鼠标。",
-        "NSLocalNetworkUsageDescription": "PP远程需要访问本地网络，和同一局域网里的电脑直接连接，画面更流畅、延迟更低；不允许时只能经服务器中转。",
+        "NSScreenCaptureUsageDescription": "繁星需要录制屏幕，才能把本机画面发送给正在协助你的伙伴。",
+        "NSAppleEventsUsageDescription": "繁星需要控制键盘和鼠标，伙伴才能远程操作本机。",
+        "NSAccessibilityUsageDescription": "繁星需要辅助功能权限，伙伴才能远程操作本机的键盘和鼠标。",
+        "NSLocalNetworkUsageDescription": "繁星需要访问本地网络，和同一局域网里的电脑直接连接，画面更流畅、延迟更低；不允许时只能经服务器中转。",
         "LSUIElement": false
       },
       "extraResources": [
@@ -108,7 +108,7 @@
       ]
     },
     "dmg": {
-      "title": "PP远程 ${version}",
+      "title": "繁星 ${version}",
       "contents": [
         {
           "x": 140,
@@ -141,7 +141,7 @@
     },
     "nsis": {
       "oneClick": true,
-      "perMachine": false,
+      "perMachine": true,
       "runAfterFinish": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,

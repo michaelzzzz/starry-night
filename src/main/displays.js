@@ -23,12 +23,25 @@ function isFakeScreen() {
   return FAKE;
 }
 
-function physicalSize(d) {
+function physicalBounds(d) {
   const sf = d.scaleFactor || 1;
+  if (process.platform === 'win32' && typeof screen.dipToScreenRect === 'function') {
+    try {
+      const r = screen.dipToScreenRect(null, d.bounds);
+      if (r && r.width > 0 && r.height > 0) return { x: r.x, y: r.y, width: r.width, height: r.height };
+    } catch (_) { /* fallback */ }
+  }
   return {
+    x: Math.round((d.bounds && d.bounds.x ? d.bounds.x : 0) * sf),
+    y: Math.round((d.bounds && d.bounds.y ? d.bounds.y : 0) * sf),
     width: Math.round(d.size.width * sf),
     height: Math.round(d.size.height * sf),
   };
+}
+
+function physicalSize(d) {
+  const r = physicalBounds(d);
+  return { width: r.width, height: r.height };
 }
 
 /**
@@ -59,6 +72,7 @@ async function getDisplaysOnce() {
     }
     if (src) used.add(src.id);
     const size = physicalSize(d);
+    const phys = physicalBounds(d);
     const primary = d.id === primaryId;
     result.push({
       id: String(d.id),
@@ -69,6 +83,7 @@ async function getDisplaysOnce() {
       sourceId: src ? src.id : null,
       scaleFactor: d.scaleFactor || 1,
       bounds: Object.assign({}, d.bounds),
+      physBounds: phys,
     });
   });
   console.log('[displays] 显示器', all.length, '个，采集源', sources.length, '个：', JSON.stringify(sources.map((s) => ({ id: s.id, display_id: s.display_id, name: s.name }))), '→ 可用', result.filter((r) => r.sourceId).length);
@@ -119,17 +134,19 @@ async function getDisplays() {
       const sb = require('./service-bridge');
       if (await sb.isLockedDesktop()) {
         const primary = screen.getPrimaryDisplay();
-        const size = physicalSize(primary);
+        const phys = physicalBounds(primary);
         console.log('[displays] 检测到锁屏/安全桌面，直接使用系统服务抓屏源 service:0');
         return [{
           id: String(primary.id),
           name: (primary.label && primary.label.trim()) || '锁屏桌面（服务模式）',
-          width: size.width,
-          height: size.height,
+          width: phys.width,
+          height: phys.height,
           primary: true,
           sourceId: 'service:0',
           scaleFactor: primary.scaleFactor || 1,
           bounds: Object.assign({}, primary.bounds),
+          physBounds: phys,
+          locked: true,
         }];
       }
     } catch (_) { /* ignore */ }
@@ -145,16 +162,17 @@ async function getDisplays() {
       const sb = require('./service-bridge');
       if (await sb.isAvailable()) {
         const primary = screen.getPrimaryDisplay();
-        const size = physicalSize(primary);
+        const phys = physicalBounds(primary);
         return [{
           id: String(primary.id),
           name: (primary.label && primary.label.trim()) || '锁屏桌面（服务模式）',
-          width: size.width,
-          height: size.height,
+          width: phys.width,
+          height: phys.height,
           primary: true,
           sourceId: 'service:0',
           scaleFactor: primary.scaleFactor || 1,
           bounds: Object.assign({}, primary.bounds),
+          physBounds: phys,
         }];
       }
     } catch (_) { /* ignore */ }

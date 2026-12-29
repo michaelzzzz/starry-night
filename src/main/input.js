@@ -1,12 +1,13 @@
 'use strict';
 // 输入注入（主进程入口）。注入逻辑在 input-core.js（主进程与注入子进程共用）。
 //
-// 两条通路：
-//   1. 子进程通路（Windows 默认）：host 页面经 MessagePort 直接发给 input-worker.js（utilityProcess）注入，不经主进程 UI 线程。
-//      见 input-utility.js。会话的 host 页面加载完成时只预先启动子进程（warmUp），
-//      DTLS 远端证书核对通过后 session-manager 才调 attachHost 交付 port（核对通过前 port 不存在，子进程通路无从注入）。
-//   2. 主进程通路（mac 默认、子进程不可用时回退）：host 页面 → IPC host:input → handle() 在主进程注入。
-// STARRY_NIGHT_FAKE_INPUT=1 时两条通路都不注入，写 <userData>/input-log.jsonl（子进程写的行多一个 via:'utility'）。
+// 三条通路（按优先级）：
+//   1. Windows 系统服务通路（StarryNightService 在线时默认启用，对标 ToDesk）：
+//      以 LocalSystem 权限在活动控制台会话的独立桌面线程执行 SendInput，
+//      无缝穿透锁屏（Winlogon）、UAC 安全桌面、任务管理器/管理员提权窗口，并支持真 Ctrl+Alt+Del（SendSAS）。
+//   2. 子进程通路（Windows 无服务时默认）：host 页面经 MessagePort 直接发给 input-worker.js（utilityProcess）注入，不经主进程 UI 线程。
+//   3. 主进程通路（mac 默认、子进程不可用时回退）：host 页面 → IPC host:input → handle() 在主进程注入。
+// STARRY_NIGHT_FAKE_INPUT=1 时不注入，写 <userData>/input-log.jsonl。
 const { app, screen, systemPreferences } = require('electron');
 const core = require('./input-core');
 const displays = require('./displays');
@@ -42,7 +43,7 @@ function getUtility() {
     const { createInputUtility, buildDisplayTable } = require('./input-utility');
     utility = createInputUtility({
       fake: FAKE_INPUT,
-      userDataDir: app.getPath('userData'),
+      userDataDir: () => app.getPath('userData'),
       displayTable: () => buildDisplayTable(displays),
       axTrusted,
       // 子进程崩溃时它记录的仍按着的键由主进程注入器抬起
@@ -67,12 +68,13 @@ function warmUp() {
  * isStillValid 在异步启动子进程后再确认一次。
  */
 async function attachHost(connId, wc, peerPlatform, isStillValid) {
-  // 若 Windows 系统服务模式可用，统一走主进程 input.js handle()，以便在锁屏/Winlogon 与普通桌面之间无缝自动切换
-  if (process.platform === 'win32') {
+  // 若 Windows 系统服务模式可用，统一走主进程 input.js → StarryNightService 通道，
+  // 从而在常规桌面、管理员窗口、UAC 与 Winlogon 锁屏桌面间无缝自动穿透，零卡顿、不绕过服务通道
+  if (process.platform === 'win32' && !FAKE_INPUT) {
     try {
       const sb = require('./service-bridge');
       if (await sb.isAvailable()) {
-        console.log('[input] 检测到 StarryNightService 在线，禁用直连输入子进程以支持锁屏键鼠控制');
+        console.log('[input] 检测到 StarryNightService 在线，使用系统服务穿透通道（支持锁屏 / UAC / 管理员窗口）');
         return false;
       }
     } catch (_) { /* ignore */ }
@@ -94,30 +96,61 @@ function displaysChanged() {
 function handle(evt, ctx) {
   // 控制端窗口失焦时自动发的「全部抬起」不算对方在操作（点不了任何东西）
   if (evt.t !== 'release-all') noteRemoteInput();
-  if (process.platform === 'win32' && evt.t !== 'release-all') {
+
+  if (process.platform === 'win32' && !FAKE_INPUT) {
     const sb = require('./service-bridge');
-    // 只要正在使用服务抓屏（如锁屏/安全桌面），或检测到锁屏桌面，一律通过 StarryNightService 注入
-    if (sb.isCapturing()) {
-      sb.sendInput(evt).catch(() => {});
+    if (evt.t === 'release-all') {
+      sb.releaseAll(ctx && ctx.connId).catch(() => {});
+      local.handle(evt, ctx);
       return;
     }
-    sb.isLockedDesktop().then((locked) => {
-      if (locked) return sb.sendInput(evt);
-      return false;
-    }).then((sent) => {
-      if (!sent) local.handle(evt, ctx);
-    }).catch(() => local.handle(evt, ctx));
-    return;
+
+    // Ctrl+Alt+Del：服务在线时直接触发 Session 0 原生 SendSAS(FALSE)
+    if (evt.t === 'combo' && sb.isCtrlAltDelKeys(evt.keys)) {
+      sb.isAvailable().then((avail) => {
+        if (!avail) {
+          if (ctx && ctx.toast) ctx.toast('发送 Ctrl+Alt+Del 需要启用 Windows 系统服务模式（在被控端「本机」页一键开启）');
+          return;
+        }
+        return sb.sendSas().then((ok) => {
+          if (!ok && ctx && ctx.toast) ctx.toast('发送 Ctrl+Alt+Del 失败，请确认系统服务运行正常');
+        });
+      }).catch(() => {});
+      return;
+    }
+
+    // 服务在线或正在使用服务抓屏时，同步直达服务输入合并队列（零异步乱序，支持锁屏 / UAC / 提权窗口）
+    if (sb.isServiceOnlineSync() || sb.isCapturing()) {
+      const physPos = (evt.t === 'mm' || evt.t === 'md' || evt.t === 'mu') && Number.isFinite(evt.x) && Number.isFinite(evt.y)
+        ? local.mapPoint(ctx && ctx.displayId, evt.x, evt.y)
+        : null;
+      sb.sendInput(evt, {
+        connId: ctx && ctx.connId,
+        fromPlatform: ctx && ctx.fromPlatform,
+        physPos,
+      }).then((sent) => {
+        if (!sent && !sb.isCapturing()) local.handle(evt, ctx);
+      }).catch(() => {
+        if (!sb.isCapturing()) local.handle(evt, ctx);
+      });
+      return;
+    }
   }
   local.handle(evt, ctx);
 }
 
 function releaseAll(connId) {
+  if (process.platform === 'win32' && !FAKE_INPUT) {
+    try { require('./service-bridge').releaseAll(connId).catch(() => {}); } catch (_) { /* ignore */ }
+  }
   local.releaseAll(connId);
 }
 
-/** 会话结束：两条通路都抬起仍按着的键、清理状态 */
+/** 会话结束：所有通路都抬起仍按着的键、清理状态 */
 function endSession(connId) {
+  if (process.platform === 'win32' && !FAKE_INPUT) {
+    try { require('./service-bridge').releaseAll(connId).catch(() => {}); } catch (_) { /* ignore */ }
+  }
   local.endSession(connId);
   if (utility) utility.detach(connId, 'session-end');
 }

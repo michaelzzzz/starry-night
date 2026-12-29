@@ -22,13 +22,15 @@
   // 对方画面里本来就带指针时，只在对方指针自己动的时候（及之后这么久）另画一个，静止时画面里那个就够了；
   // 否则刚连上（本地鼠标还没动）或对方程序把指针挪走后，会在画面里的 I 形等指针上再叠一个箭头，看起来两个指针
   var REMOTE_CUR_LINGER_MS = 1500;
-  // 鼠标移动走「input」通道（不排序、不重传，丢了就丢了，下一次移动会补上；不会像 ctrl 通道那样丢一个包就堵住后面所有消息）。
-  // 停下这么久后再经 ctrl 可靠地补发一次最后的位置，免得最后一个移动恰好丢了、对方指针停在半路
-  var MOVE_SETTLE_MS = 120;
+  // 鼠标移动走「input」通道（不排序、不重传）；停下 50ms 后经 ctrl 补发最终位置，确保跟手精准
+  var MOVE_SETTLE_MS = 50;
+  // 鼠标移动高刷节流间隔（8ms ≈ 125Hz），取代 16.6ms 的 rAF 延迟，显著降低操作跟手延迟
+  var MOVE_THROTTLE_MS = 8;
   // ctrl 通道打开后这么久还没收到 res-list：对方是不支持分辨率功能的旧版本
   var RES_OLD_MS = 4000;
   var RES_BUSY_MS = 20000;       // 修改分辨率迟迟没有结果时解除「修改中」
   var CLARITY_KEY = 'ppdesk.viewer.clarity.';  // + 对方 ID：记住每台设备选的传输清晰度
+  var CODEC_KEY = 'ppdesk.viewer.codec';        // 编码引擎偏好（auto / h264 / av1 / vp8）
   var CURSOR_MODE_KEY = 'ppdesk.viewer.cursorMode'; // 指针显示方式（rtc-common CURSOR_MODES），所有设备共用
 
   var ICONS = {
@@ -65,6 +67,9 @@
     gate: null,              // 对端可信闸门：DTLS 远端证书核对通过前不显示画面、不处理对方消息、不发剪贴板（见 onOffer）
     endedByPeer: false,
     quality: 'balanced',
+    codecMode: 'auto',
+    captureMode: 'auto',
+    desktopState: { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false },
     scale: 'fit',
     clipSync: true,
     lastClip: null,
@@ -78,6 +83,8 @@
     pressedKeys: new Set(),
     pressedButtons: new Set(),
     pendingMove: null,
+    lastMoveDispatchAt: 0,
+    moveTimer: 0,
     wheelX: 0,
     wheelY: 0,
     rafId: 0,
@@ -133,6 +140,7 @@
     }
     document.body.className = document.body.className.replace(/\bstate-\w+\b/g, '').trim() + ' state-' + phase;
     if (phase !== 'streaming') { closeMenus(); document.body.classList.remove('dragging'); }
+    if (typeof renderDesktopState === 'function') renderDesktopState();
   }
 
   function peerLabel() {
@@ -253,6 +261,9 @@
     renderRemoteCursor();
     cancelAnimationFrame(st.rafId);
     st.rafId = 0;
+    if (st.moveTimer) { clearTimeout(st.moveTimer); st.moveTimer = 0; }
+    st.desktopState = { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false };
+    renderDesktopState();
     failPendingTransfers('连接已断开');
     var pc = st.pc;
     st.pc = null;
@@ -604,6 +615,7 @@
       // 手机控制端：告诉被控端（新版据此限制分辨率 / 码率；旧版被控端不认识，忽略）。要在 quality 之前发
       if (R.isMobilePlatform(myPlatform)) sendCtrl({ t: 'client', mobile: true });
       sendCtrl({ t: 'quality', level: st.quality });
+      if (st.codecMode && st.codecMode !== 'auto') sendCtrl({ t: 'codec', mode: st.codecMode });
       if (st.clarity !== 'auto') sendCtrl({ t: 'clarity', v: st.clarity });
       setTimer('resOld', function () {
         if (st.res.status !== 'unknown') return;
@@ -636,6 +648,7 @@
           break;
         case 'cur': onRemoteCursor(msg); break;
         case 'cur-caps': onCursorCaps(msg); break;
+        case 'desktop-state': onDesktopState(msg); break;
         case 'res-list': onResList(msg); break;
         case 'res-result': onResResult(msg); break;
         case 'ping': sendCtrl({ t: 'pong', ts: msg.ts }); break;
@@ -960,13 +973,65 @@
     el.className = rtt < 60 ? 'good' : rtt < 150 ? 'mid' : 'bad';
   }
 
+  function onDesktopState(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    st.desktopState = {
+      locked: !!msg.locked,
+      desktop: typeof msg.desktop === 'string' ? msg.desktop : '',
+      mode: msg.mode === 'service' ? 'service' : 'desktop',
+      serviceOnline: !!msg.serviceOnline,
+      sas: !!msg.sas
+    };
+    st.captureMode = st.desktopState.mode === 'service' ? 'service' : 'auto';
+    renderDesktopState();
+  }
+
+  function renderDesktopState() {
+    var ds = st.desktopState;
+    var pill = $('lock-pill');
+    if (pill) {
+      pill.hidden = !(st.phase === 'streaming' && ds.locked);
+      var txt = $('lock-pill-text');
+      if (txt) txt.textContent = ds.serviceOnline ? '对方处于锁屏 / 安全桌面（服务穿透模式已启用）' : '对方处于锁屏 / 安全桌面';
+    }
+    var showCapMenu = st.hostPlatform === 'win' && ds.serviceOnline;
+    ['cap-mode-sep', 'cap-mode-title', 'cap-mode-auto', 'cap-mode-service'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.hidden = !showCapMenu;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-cap-mode]'), function (b) {
+      b.classList.toggle('selected', b.dataset.capMode === st.captureMode);
+    });
+    var spCap = $('sp-capture');
+    if (spCap) spCap.textContent = ds.mode === 'service' ? '服务高速引擎' : '标准采集';
+    var spDesk = $('sp-desktop');
+    if (spDesk) spDesk.textContent = ds.locked ? '锁屏 / 安全桌面' : '常规桌面';
+  }
+
   function onStats(s) {
     renderRtt(s.rtt);
-    $('st-bitrate').textContent = R.formatBitrate(s.bitrate);
-    $('st-res').textContent = s.width && s.height ? s.width + '×' + s.height : '--';
-    $('st-fps').textContent = (s.fps || 0) + ' fps';
+    var brText = R.formatBitrate(s.bitrate);
+    var resText = s.width && s.height ? s.width + '×' + s.height : '--';
+    var fpsText = (s.fps || 0) + ' fps';
+    $('st-bitrate').textContent = brText;
+    $('st-res').textContent = resText;
+    $('st-fps').textContent = fpsText;
     renderPath(s.path, s.rtt);
     logIceStats(s);
+    // 更新详细性能浮窗（对标 ToDesk 实时链路监控）
+    var rtt = st.rttApp != null ? st.rttApp : s.rtt;
+    if ($('sp-rtt')) $('sp-rtt').textContent = rtt != null ? rtt + ' ms' : '-- ms';
+    if ($('sp-fps')) $('sp-fps').textContent = fpsText;
+    if ($('sp-bitrate')) $('sp-bitrate').textContent = brText;
+    if ($('sp-res')) $('sp-res').textContent = resText;
+    if ($('sp-codec')) $('sp-codec').textContent = s.codec ? (s.codec + (s.impl ? ' · ' + s.impl.split(' ')[0] : '')) : '--';
+    if ($('sp-decode')) $('sp-decode').textContent = s.decodeMs != null ? s.decodeMs + ' ms' : '--';
+    if ($('sp-loss')) {
+      var lStr = s.lossRate != null ? (s.lossRate * 100).toFixed(1) + '%' : '0.0%';
+      var jStr = s.jitter != null ? s.jitter + 'ms' : '--';
+      $('sp-loss').textContent = lStr + ' / ' + jStr;
+    }
+    if ($('sp-path')) $('sp-path').textContent = s.path ? R.pathText(s.path) : '--';
   }
 
   /** 选中的候选对变化时记日志；首帧解码记时间；同一局域网却走中转时提示一次原因 */
@@ -1084,9 +1149,35 @@
     }
   }
 
+  function scheduleMoveDispatch() {
+    var now = performance.now();
+    var elapsed = now - st.lastMoveDispatchAt;
+    if (elapsed >= MOVE_THROTTLE_MS) {
+      if (st.moveTimer) { clearTimeout(st.moveTimer); st.moveTimer = 0; }
+      if (st.pendingMove) {
+        st.lastMoveDispatchAt = now;
+        sendMove(st.pendingMove, false);
+        st.pendingMove = null;
+      }
+      return;
+    }
+    if (!st.moveTimer) {
+      st.moveTimer = setTimeout(function () {
+        st.moveTimer = 0;
+        if (st.pendingMove) {
+          st.lastMoveDispatchAt = performance.now();
+          sendMove(st.pendingMove, false);
+          st.pendingMove = null;
+        }
+      }, Math.max(1, Math.ceil(MOVE_THROTTLE_MS - elapsed)));
+    }
+  }
+
   /** 按下 / 抬起鼠标键之前：把没发的移动经 ctrl 可靠发出，保证点击落在正确位置 */
   function flushMoveNow() {
+    if (st.moveTimer) { clearTimeout(st.moveTimer); st.moveTimer = 0; }
     if (st.pendingMove) {
+      st.lastMoveDispatchAt = performance.now();
       sendMove(st.pendingMove, true);
       st.pendingMove = null;
     }
@@ -1261,7 +1352,7 @@
     if (!p) return;
     if (!p.inside && !dragging) return;
     st.pendingMove = { x: clamp01(p.x), y: clamp01(p.y) };
-    scheduleFlush();
+    scheduleMoveDispatch();
   });
 
   video.addEventListener('mousedown', function (e) {
@@ -1406,6 +1497,41 @@
     renderResMenu();
   }
 
+  function setCodecMode(mode, save) {
+    if (!R.isCodecMode(mode)) return;
+    st.codecMode = mode;
+    if (save) { try { localStorage.setItem(CODEC_KEY, mode); } catch (e) { /* ignore */ } }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-codec]'), function (b) {
+      b.classList.toggle('selected', b.dataset.codec === mode);
+    });
+  }
+
+  function takeScreenshot() {
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      toast('画面尚未就绪，无法截图');
+      return;
+    }
+    try {
+      var c = document.createElement('canvas');
+      c.width = video.videoWidth;
+      c.height = video.videoHeight;
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      var url = c.toDataURL('image/png');
+      var a = document.createElement('a');
+      var d = new Date();
+      var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+      var stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+      a.href = url;
+      a.download = 'StarryNight-' + (st.peerId || 'remote') + '-' + stamp + '.png';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      toast('已保存高清截图（' + c.width + '×' + c.height + '）');
+    } catch (e) {
+      toast('截图失败：' + ((e && e.message) || e));
+    }
+  }
+
   function applyScale() {
     var stage = $('stage');
     stage.classList.toggle('original', st.scale === 'original');
@@ -1498,6 +1624,10 @@
   function sendCombo(group, idx) {
     var c = COMBOS[group] && COMBOS[group][idx];
     if (!c) return;
+    if (group === 'win' && c.label.indexOf('Ctrl + Alt + Del') === 0 && st.desktopState && st.desktopState.sas) {
+      if (sendCtrl({ t: 'sas' })) toast('已发送 Ctrl + Alt + Del（安全注意序列）');
+      return;
+    }
     // 菜单里的组合键本来就是按对方系统写的，fromPlatform 用对方系统，主进程就不会再做 Meta/Control 互换
     if (sendCtrl({ t: 'combo', keys: c.keys.slice(), fromPlatform: group })) toast('已发送 ' + c.label.split(' ').slice(0, 5).join(' '));
   }
@@ -1602,6 +1732,27 @@
       toast('画质已切换为「' + R.QUALITY[st.quality].label + '」');
       return;
     }
+    var cd = e.target.closest('[data-codec]');
+    if (cd) {
+      closeMenus();
+      var mode = cd.dataset.codec;
+      if (mode !== st.codecMode) {
+        setCodecMode(mode, true);
+        sendCtrl({ t: 'codec', mode: mode });
+        toast('编码引擎已切换为「' + R.CODEC_MODES[mode].label + '」');
+      }
+      return;
+    }
+    var cap = e.target.closest('[data-cap-mode]');
+    if (cap) {
+      closeMenus();
+      var cmode = cap.dataset.capMode;
+      st.captureMode = cmode;
+      renderDesktopState();
+      sendCtrl({ t: 'capture-mode', mode: cmode });
+      toast(cmode === 'service' ? '正在切换至系统服务高速抓屏引擎…' : '正在切换至标准桌面抓屏…');
+      return;
+    }
     var cm = e.target.closest('[data-cursor-mode]');
     if (cm) {
       closeMenus();
@@ -1662,6 +1813,12 @@
         break;
       case 'file':
         $('file-input').click();
+        break;
+      case 'screenshot':
+        takeScreenshot();
+        break;
+      case 'send-sas':
+        if (sendCtrl({ t: 'sas' })) toast('已发送 Ctrl + Alt + Del');
         break;
       case 'disconnect':
         disconnect();
@@ -1933,6 +2090,11 @@
     setPhase('connecting');
     setClipSync(true);
     setQuality('balanced');
+    (function () {
+      var cm = null;
+      try { cm = localStorage.getItem(CODEC_KEY); } catch (e) { /* ignore */ }
+      setCodecMode(R.isCodecMode(cm) ? cm : 'auto', false);
+    })();
     renderKeysMenu();
     renderDisplays();
     renderResMenu();

@@ -14,15 +14,17 @@
   var CLIP_MAX = 200 * 1024;
   var FILE_PAUSE_KEY = '__edFilePaused';
 
-  // 画质预设：smooth=2Mbps/30fps/≤1280 宽，balanced=5Mbps/60fps/≤1920 宽，hd=12Mbps/60fps/原始
+  // 画质预设（对标 ToDesk 四档体验）：
+  // smooth=3Mbps/30fps/≤1280，balanced=8Mbps/60fps/≤1920（高清默认），hd=16Mbps/60fps/原生，original=28Mbps/60fps/原画不降分辨率
   var QUALITY = {
-    smooth: { label: '流畅', maxBitrate: 2000000, maxFramerate: 30, maxWidth: 1280 },
-    balanced: { label: '均衡', maxBitrate: 5000000, maxFramerate: 60, maxWidth: 1920 },
-    hd: { label: '高清', maxBitrate: 12000000, maxFramerate: 60, maxWidth: 0 }
+    smooth: { label: '流畅', maxBitrate: 3000000, maxFramerate: 30, maxWidth: 1280 },
+    balanced: { label: '高清', maxBitrate: 8000000, maxFramerate: 60, maxWidth: 1920 },
+    hd: { label: '超清', maxBitrate: 16000000, maxFramerate: 60, maxWidth: 0 },
+    original: { label: '原画', maxBitrate: 28000000, maxFramerate: 60, maxWidth: 0, noAutoRes: true }
   };
 
   function isQuality(level) {
-    return level === 'smooth' || level === 'balanced' || level === 'hd';
+    return level === 'smooth' || level === 'balanced' || level === 'hd' || level === 'original';
   }
 
   // 传输清晰度（只影响编码尺寸，不改对方系统分辨率）：
@@ -39,20 +41,29 @@
     return v === 'auto' || v === 'orig' || v === '1080' || v === '720';
   }
 
-  // ---------------------------------------------------------------- 编码策略（屏幕内容）
+  // ---------------------------------------------------------------- 编码策略（对标 ToDesk：硬件 H.264 低延迟优先，兼顾 AV1 省流与 VP8 兼容）
   //
-  // 0.1.8 实测（docs/field-notes.md「快速滚动掉帧」）：VP8 的运动搜索只覆盖约 16 像素/帧，快速滚动网页时几乎整帧重编，
-  // QP 到顶每帧仍要 60KB+，5 Mbps 只能出 7–9fps；AV1（libaom 屏幕内容工具）同样 5 Mbps 能到 30fps，字也更清楚。
-  // 所以发送端优先 AV1，对方不支持时自动协商到 VP8（Rust 版控制端只支持 H.264 / VP8）。
+  // Windows（MediaFoundation NVENC/QSV/AMF）与 macOS（VideoToolbox）均支持硬件 H.264，
+  // 1080p60/2K60 编码耗时仅 2–6ms、首帧极快且无软件 AV1 的高 CPU 掉帧与自动降分辨率模糊问题。
+  // 同时协商 AV1 与 VP8，允许用户在工具栏按需切换「硬件极速 H.264 / 超清省流 AV1 / 兼容 VP8」。
 
-  /** 发送端编码器优先顺序（setCodecPreferences）：靠前的优先，其余保持浏览器默认顺序 */
-  var VIDEO_CODEC_PREFERENCE = ['video/av1', 'video/vp8'];
-  /** AV1 编码太慢（CPU 不够）时退回的编码器 */
+  var CODEC_MODES = {
+    auto: { label: '智能极速', desc: '硬件 H.264 优先，延迟最低' },
+    h264: { label: 'H.264 硬件', desc: 'GPU 加速，超低延迟' },
+    av1: { label: 'AV1 超清', desc: '文字更锐利、更省带宽' },
+    vp8: { label: 'VP8 兼容', desc: '软件编码，兼容性最佳' }
+  };
+
+  function isCodecMode(m) {
+    return m === 'auto' || m === 'h264' || m === 'av1' || m === 'vp8';
+  }
+
+  /** 发送端编码器优先顺序（setCodecPreferences）：硬件 H.264 优先，其次 AV1 / VP9 / VP8 */
+  var VIDEO_CODEC_PREFERENCE = ['video/h264', 'video/av1', 'video/vp9', 'video/vp8'];
+  /** 编码太慢（CPU 不够）时退回的编码器 */
   var VIDEO_CODEC_FALLBACK = 'video/vp8';
   /**
-   * 三档统一：屏幕内容（detail：WebRTC 按屏幕共享处理，保清晰度、开 AV1 屏幕内容工具）+ 帧率和分辨率都不让 WebRTC 自己降。
-   * 0.1.8 流畅档用 motion + maintain-framerate，WebRTC 会按画质自动降分辨率（1280×720 → 853×480 → 640×360），
-   * 违反「最后才降分辨率」。分辨率改由我们自己按 autoResStep 最后一步降、并提示。
+   * 统一按屏幕内容编码（detail）+ 帧率和分辨率都不让 WebRTC 擅自降，避免画面发糊。
    */
   var CONTENT_HINT = 'detail';
   var DEGRADATION_PREFERENCES = ['maintain-framerate-and-resolution', 'maintain-resolution'];
@@ -60,16 +71,19 @@
   var HANDOFF_PREFERENCES = ['maintain-framerate', 'balanced'];
 
   /**
-   * 各画质档优先用的编码器。流畅档（2 Mbps）用 VP8：gwin 实测 AV1 在码率吃紧时（QP 130–180）编码器会成串丢帧，
-   * 慢 / 中速滚动每 25 秒卡顿 7–18 次（每次约 0.2 秒），VP8 同场景 0–1 次；均衡 / 高清码率宽裕，AV1 没有这个问题。
+   * 按画质档与用户编码模式选择优先编码器。
+   * 默认 auto 优先硬件 H.264（超低延迟、首帧快）；显式选择 av1 / vp8 / h264 时尊重用户选择。
    */
-  function tierCodec(level) {
-    return level === 'smooth' ? VIDEO_CODEC_FALLBACK : VIDEO_CODEC_PREFERENCE[0];
+  function tierCodec(level, codecMode) {
+    if (codecMode === 'av1') return 'video/av1';
+    if (codecMode === 'vp8') return 'video/vp8';
+    if (codecMode === 'h264') return 'video/h264';
+    return level === 'smooth' ? 'video/h264' : VIDEO_CODEC_PREFERENCE[0];
   }
 
-  /** setCodecPreferences 用的顺序：该档优先的编码器在前（另一个也协商上，会话中换档时不用重新协商就能切换） */
-  function codecOrderFor(level) {
-    var first = tierCodec(level);
+  /** setCodecPreferences 用的顺序：目标编码器在前，其余全部保留以便会话中热切换 */
+  function codecOrderFor(level, codecMode) {
+    var first = tierCodec(level, codecMode);
     return [first].concat(VIDEO_CODEC_PREFERENCE.filter(function (m) { return m !== first; }));
   }
 
@@ -98,15 +112,15 @@
   //    估计跟着掉到 40–150 Kbps；一开始拖窗口，编码器只能在这么低的码率下成串丢帧（VP8 静止时每秒 150 Kbps，估计还在 500K 左右）。
   // 被控端在 setRemoteDescription 前把起点 / 下限写进 answer 里视频编码器的 fmtp（x-google-start-bitrate / x-google-min-bitrate，
   // Chromium 发送端按它设带宽估计的起点和下限；对方不会看到，指纹不受影响）。
-  var SEND_BWE = { START_KBPS: 1500, MIN_KBPS: 400 };
+  // 提高初始带宽估计起点（3.5 Mbps）与下限（600 Kbps），确保连上即清晰、不经历数秒糊帧爬坡
+  var SEND_BWE = { START_KBPS: 3500, MIN_KBPS: 600 };
   var BWE_CODECS = /^(VP8|VP9|AV1|H264|H265)$/i;
   /**
-   * 首帧前编码器码率上限：带宽估计起点提高后编码器按 1.2 Mbps 左右编首个关键帧，VP8 1080p 关键帧从约 36KB 变成约 70KB，
-   * 省下的发送时间又被吃掉；首帧前把上限压到这里（关键帧和 0.1.8 一样小），pacer 仍按带宽估计的速度发。
+   * 首帧前编码器码率上限提高到 1.5 Mbps：在宽带/局域网下首帧既能瞬时到达又清晰可读。
    */
-  var FIRST_FRAME_BPS = 300000;
-  /** offer 里的编码器顺序：VP8 在前（首帧用 VP8，见 CODEC_WARM），AV1 也协商上，之后 setParameters 切换 */
-  var START_CODEC_ORDER = ['video/vp8', 'video/av1'];
+  var FIRST_FRAME_BPS = 1500000;
+  /** offer 里的编码器顺序：硬件 H.264 最优先，同时协商 AV1 / VP9 / VP8 供实时热切换 */
+  var START_CODEC_ORDER = ['video/h264', 'video/av1', 'video/vp9', 'video/vp8'];
 
   /**
    * 纯函数：给 SDP 里每个视频 m 段的 VP8 / VP9 / AV1 / H264 / H265 的 fmtp 加上 x-google-start-bitrate / x-google-min-bitrate（kbps），
@@ -884,14 +898,20 @@
       }
       var rtpType = direction === 'outbound' ? 'outbound-rtp' : 'inbound-rtp';
       var rtp = null;
+      var codecs = {};
       report.forEach(function (s) {
         if (s.type === rtpType && (s.kind === 'video' || s.mediaType === 'video')) rtp = s;
+        else if (s.type === 'codec') codecs[s.id] = s;
       });
       var ice = summarizeIce(report);
       var pair = ice.pair;
       var now = performance.now();
       var bytes = rtp ? (direction === 'outbound' ? rtp.bytesSent : rtp.bytesReceived) || 0 : 0;
       var frames = rtp ? (direction === 'outbound' ? rtp.framesEncoded : rtp.framesDecoded) || 0 : 0;
+      var packets = rtp ? (direction === 'outbound' ? rtp.packetsSent : rtp.packetsReceived) || 0 : 0;
+      var packetsLost = rtp ? rtp.packetsLost || 0 : 0;
+      var decodeTime = rtp ? (rtp.totalDecodeTime || 0) : 0;
+      var codecMime = rtp && rtp.codecId && codecs[rtp.codecId] ? codecs[rtp.codecId].mimeType : '';
       var sample = {
         bitrate: 0,
         fps: 0,
@@ -902,7 +922,12 @@
         path: null,
         ice: ice,
         frames: frames,
-        packetsLost: rtp ? rtp.packetsLost || 0 : 0
+        packetsLost: packetsLost,
+        lossRate: null,
+        jitter: rtp && typeof rtp.jitter === 'number' ? Math.round(rtp.jitter * 1000) : null,
+        codec: codecName(codecMime),
+        impl: rtp ? (direction === 'outbound' ? rtp.encoderImplementation : rtp.decoderImplementation) || '' : '',
+        decodeMs: null
       };
       if (pair) {
         sample.path = ice.path;
@@ -912,13 +937,22 @@
         var dt = (now - prev.time) / 1000;
         if (dt > 0) {
           sample.bitrate = Math.max(0, ((bytes - prev.bytes) * 8) / dt);
-          sample.fps = Math.max(0, Math.round((frames - prev.frames) / dt));
+          var dFrames = Math.max(0, frames - prev.frames);
+          sample.fps = Math.round(dFrames / dt);
+          if (dFrames > 0 && decodeTime >= prev.decodeTime) {
+            sample.decodeMs = Math.round(((decodeTime - prev.decodeTime) / dFrames) * 1000 * 10) / 10;
+          }
+          var dPkts = Math.max(0, packets - prev.packets);
+          var dLost = Math.max(0, packetsLost - prev.packetsLost);
+          if (dPkts + dLost >= 10) {
+            sample.lossRate = Math.min(1, dLost / (dPkts + dLost));
+          }
         }
       }
       if (rtp && typeof rtp.framesPerSecond === 'number' && rtp.framesPerSecond > 0) {
         sample.fps = Math.round(rtp.framesPerSecond);
       }
-      prev = { time: now, bytes: bytes, frames: frames };
+      prev = { time: now, bytes: bytes, frames: frames, packets: packets, packetsLost: packetsLost, decodeTime: decodeTime };
       try { onSample(sample); } catch (e) { console.error(e); }
     }
 
@@ -1776,6 +1810,8 @@
     videoRates: videoRates,
     VIDEO_CODEC_PREFERENCE: VIDEO_CODEC_PREFERENCE,
     VIDEO_CODEC_FALLBACK: VIDEO_CODEC_FALLBACK,
+    CODEC_MODES: CODEC_MODES,
+    isCodecMode: isCodecMode,
     CONTENT_HINT: CONTENT_HINT,
     DEGRADATION_PREFERENCES: DEGRADATION_PREFERENCES,
     HANDOFF_PREFERENCES: HANDOFF_PREFERENCES,

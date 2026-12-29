@@ -1187,15 +1187,16 @@ class SessionManager extends EventEmitter {
     h.ready = true;
     this._updateOverlay();
     if (first && process.platform === 'win32') {
-      // UIPI：普通权限进程无法操作管理员窗口和 UAC 安全桌面，注入会被系统静默丢弃
-      // 每个控制端只提示一次（之前每次连接都弹，太吵）；记在配置 uacHintPeers 里，最多记 50 个
+      // 若系统服务模式在线，已具备 LocalSystem 权限穿透 UAC 与管理员窗口，不再弹出限制提示
+      let serviceOnline = false;
+      try { serviceOnline = require('./service-bridge').isServiceOnlineSync(); } catch (_) { /* ignore */ }
       const shown = (this.store && typeof this.store.get === 'function' && this.store.get('uacHintPeers')) || [];
       const admin = isWindowsAdmin();
-      if (!admin && h.peerId && !shown.includes(h.peerId)) {
+      if (!serviceOnline && !admin && h.peerId && !shown.includes(h.peerId)) {
         try { this.store.set({ uacHintPeers: [h.peerId].concat(shown).slice(0, 50) }); } catch (_) { /* ignore */ }
         this._deliverHost(h, {
           kind: 'toast',
-          msg: '提示：对方电脑弹出 UAC 授权框或前台是管理员程序时，无法远程操作（画面也可能暂停）。请让对方手动处理，或以管理员身份运行繁星。',
+          msg: '提示：对方未启用系统服务模式，锁屏、UAC 或管理员窗口下可能无法操作。可在对方客户端「本机」页一键启用服务模式。',
         });
       }
     }

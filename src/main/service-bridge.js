@@ -1,29 +1,42 @@
 'use strict';
 // Windows 系统服务模式桥接层（StarryNightService）：
-// - 通过控制管道 \\.\pipe\starry-night-helper-v1 查询当前输入桌面（Default / Winlogon）、启停抓屏、转发输入；
-// - 通过帧管道 \\.\pipe\starry-night-frame-v1 接收 BGRA 原始帧，交给 host 窗口绘制到 <canvas> 并通过 captureStream() 推给 WebRTC。
-// - 服务未安装或非 Windows 平台时，所有检测自动返回不可用，100% 回退到原有的 desktopCapturer + nut-js 流程。
+// - 通过控制管道 \\.\pipe\starry-night-helper-v1 查询当前输入桌面（Default / Winlogon / Screen-saver）、
+//   启停/动态调整抓屏、转发键鼠输入（支持连续鼠标移动合并 + 跨平台修饰键 + 粘键释放）、发送 SAS（Ctrl+Alt+Del）与唤醒屏幕；
+// - 通过帧管道 \\.\pipe\starry-night-frame-v1 接收 PPDR（脏矩形增量帧）与 PPDF（兼容完整帧），
+//   交给 host 窗口局部绘制到 <canvas> 并通过 captureStream() 推给 WebRTC；
+// - 服务未安装或非 Windows 平台时，自动回退到原有的 desktopCapturer + nut-js 流程。
 const net = require('net');
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const keymap = require('./keymap');
 
 const CTRL_PIPE = '\\\\.\\pipe\\starry-night-helper-v1';
 const FRAME_PIPE = '\\\\.\\pipe\\starry-night-frame-v1';
-const FRAME_MAGIC = Buffer.from('PPDF', 'ascii');
-const JPEG_MAGIC = Buffer.from('PPDJ', 'ascii');
+const FRAME_MAGIC_FULL = Buffer.from('PPDF', 'ascii');
+const FRAME_MAGIC_JPEG = Buffer.from('PPDJ', 'ascii');
+const FRAME_MAGIC_DELTA = Buffer.from('PPDR', 'ascii');
 const FRAME_HEADER_LEN = 16;
+const DELTA_HEADER_LEN = 32;
 
-// 常见 Web KeyboardEvent.code → Windows Virtual-Key Code 映射（锁屏输入密码用）
+// 完整 Web KeyboardEvent.code → Windows Virtual-Key Code 映射（含 Win 键、多媒体、标点与小键盘）
 const CODE_TO_VK = {
   Backspace: 0x08, Tab: 0x09, Enter: 0x0d, NumpadEnter: 0x0d,
   ShiftLeft: 0xa0, ShiftRight: 0xa1, ControlLeft: 0xa2, ControlRight: 0xa3,
-  AltLeft: 0xa4, AltRight: 0xa5, Escape: 0x1b, Space: 0x20,
+  AltLeft: 0xa4, AltRight: 0xa5,
+  MetaLeft: 0x5b, MetaRight: 0x5c, OSLeft: 0x5b, OSRight: 0x5c,
+  ContextMenu: 0x5d, PrintScreen: 0x2c, ScrollLock: 0x91, Pause: 0x13,
+  Escape: 0x1b, Space: 0x20,
   CapsLock: 0x14, NumLock: 0x90, Delete: 0x2e, Insert: 0x2d,
   Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22,
   ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
   Minus: 0xbd, Equal: 0xbb, BracketLeft: 0xdb, BracketRight: 0xdd,
-  Backslash: 0xdc, Semicolon: 0xba, Quote: 0xde, Backquote: 0xc0,
+  Backslash: 0xdc, IntlBackslash: 0xe2, Semicolon: 0xba, Quote: 0xde, Backquote: 0xc0,
   Comma: 0xbc, Period: 0xbe, Slash: 0xbf,
   NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d,
-  NumpadDecimal: 0x6e, NumpadDivide: 0x6f,
+  NumpadDecimal: 0x6e, NumpadComma: 0x6e, NumpadDivide: 0x6f,
+  AudioVolumeMute: 0xad, AudioVolumeDown: 0xae, AudioVolumeUp: 0xaf,
+  MediaTrackNext: 0xb0, MediaTrackPrevious: 0xb1, MediaStop: 0xb2, MediaPlayPause: 0xb3,
 };
 
 function codeToVk(code) {
@@ -35,54 +48,95 @@ function codeToVk(code) {
   if (mDigit) return mDigit[1].charCodeAt(0);
   const mNum = /^Numpad([0-9])$/.exec(code);
   if (mNum) return 0x60 + Number(mNum[1]);
-  const mF = /^F([1-9]|1[0-2])$/.exec(code);
+  const mF = /^F([1-9]|1[0-9]|2[0-4])$/.exec(code);
   if (mF) return 0x70 + (Number(mF[1]) - 1);
   return 0;
 }
 
+function isCtrlAltDelKeys(keys) {
+  if (!Array.isArray(keys)) return false;
+  const set = new Set(keys.map((k) => String(k || '').replace(/(Left|Right)$/, '')));
+  return set.has('Control') && set.has('Alt') && (set.has('Delete') || set.has('NumpadDecimal'));
+}
+
 /**
- * 将字节缓冲解析为完整帧列表（支持 PPDJ JPEG 压缩帧与 PPDF 原始 BGRA 帧），返回 { frames, rest }。
+ * 将管道数据流解析为帧列表，同时兼容：
+ * - PPDR（32 字节头）：脏矩形增量帧 { delta: true, width, height, x, y, w, h, rgba }
+ * - PPDJ（16 字节头）：JPEG 压缩帧 { width, height, jpeg }
+ * - PPDF（16 字节头）：旧版完整帧 { width, height, bgra }
  * 纯函数，便于单元测试。
  */
-function findNextMagic(buffer, from) {
-  const iJpeg = buffer.indexOf(JPEG_MAGIC, from);
-  const iRaw = buffer.indexOf(FRAME_MAGIC, from);
-  if (iJpeg === -1) return iRaw;
-  if (iRaw === -1) return iJpeg;
-  return Math.min(iJpeg, iRaw);
+function findNextFrameMagic(buffer, from) {
+  let best = -1;
+  for (const magic of [FRAME_MAGIC_DELTA, FRAME_MAGIC_JPEG, FRAME_MAGIC_FULL]) {
+    const idx = buffer.indexOf(magic, from);
+    if (idx !== -1 && (best === -1 || idx < best)) best = idx;
+  }
+  return best;
 }
 
 function parseFrames(buffer) {
   const frames = [];
   let offset = 0;
+  const maxPayload = 64 * 1024 * 1024;
   while (buffer.length - offset >= FRAME_HEADER_LEN) {
     const tag = buffer.subarray(offset, offset + 4);
-    const isJpeg = tag.equals(JPEG_MAGIC);
-    const isRaw = !isJpeg && tag.equals(FRAME_MAGIC);
-    if (!isJpeg && !isRaw) {
-      const next = findNextMagic(buffer, offset + 1);
+    const isDelta = tag.equals(FRAME_MAGIC_DELTA);
+    const isJpeg = !isDelta && tag.equals(FRAME_MAGIC_JPEG);
+    const isFull = !isDelta && !isJpeg && tag.equals(FRAME_MAGIC_FULL);
+    if (!isDelta && !isJpeg && !isFull) {
+      const next = findNextFrameMagic(buffer, offset + 1);
       if (next === -1) return { frames, rest: buffer.subarray(Math.max(offset, buffer.length - 3)) };
       offset = next;
       continue;
     }
-    const width = buffer.readUInt32LE(offset + 4);
-    const height = buffer.readUInt32LE(offset + 8);
-    const payloadLen = buffer.readUInt32LE(offset + 12);
-    const valid = isJpeg
-      ? (width > 0 && height > 0 && payloadLen > 0 && payloadLen <= 8 * 1024 * 1024)
-      : (width > 0 && height > 0 && payloadLen === width * height * 4 && payloadLen <= 64 * 1024 * 1024);
-    if (!valid) {
-      offset += 4;
-      continue;
-    }
-    if (buffer.length - offset < FRAME_HEADER_LEN + payloadLen) break;
-    const payload = buffer.subarray(offset + FRAME_HEADER_LEN, offset + FRAME_HEADER_LEN + payloadLen);
-    if (isJpeg) {
-      frames.push({ width, height, jpeg: Buffer.from(payload) });
+
+    if (isDelta) {
+      if (buffer.length - offset < DELTA_HEADER_LEN) break;
+      const width = buffer.readUInt32LE(offset + 4);
+      const height = buffer.readUInt32LE(offset + 8);
+      const x = buffer.readUInt32LE(offset + 12);
+      const y = buffer.readUInt32LE(offset + 16);
+      const w = buffer.readUInt32LE(offset + 20);
+      const h = buffer.readUInt32LE(offset + 24);
+      const payloadLen = buffer.readUInt32LE(offset + 28);
+      if (
+        width === 0 || height === 0 || w === 0 || h === 0 ||
+        x + w > width || y + h > height ||
+        payloadLen !== w * h * 4 || payloadLen > maxPayload
+      ) {
+        offset += 4;
+        continue;
+      }
+      if (buffer.length - offset < DELTA_HEADER_LEN + payloadLen) break;
+      const slice = buffer.subarray(offset + DELTA_HEADER_LEN, offset + DELTA_HEADER_LEN + payloadLen);
+      frames.push({ delta: true, width, height, x, y, w, h, rgba: Buffer.from(slice) });
+      offset += DELTA_HEADER_LEN + payloadLen;
+    } else if (isJpeg) {
+      const width = buffer.readUInt32LE(offset + 4);
+      const height = buffer.readUInt32LE(offset + 8);
+      const payloadLen = buffer.readUInt32LE(offset + 12);
+      if (width === 0 || height === 0 || payloadLen === 0 || payloadLen > 8 * 1024 * 1024) {
+        offset += 4;
+        continue;
+      }
+      if (buffer.length - offset < FRAME_HEADER_LEN + payloadLen) break;
+      const slice = buffer.subarray(offset + FRAME_HEADER_LEN, offset + FRAME_HEADER_LEN + payloadLen);
+      frames.push({ width, height, jpeg: Buffer.from(slice) });
+      offset += FRAME_HEADER_LEN + payloadLen;
     } else {
-      frames.push({ width, height, bgra: Buffer.from(payload) });
+      const width = buffer.readUInt32LE(offset + 4);
+      const height = buffer.readUInt32LE(offset + 8);
+      const payloadLen = buffer.readUInt32LE(offset + 12);
+      if (width === 0 || height === 0 || payloadLen !== width * height * 4 || payloadLen > maxPayload) {
+        offset += 4;
+        continue;
+      }
+      if (buffer.length - offset < FRAME_HEADER_LEN + payloadLen) break;
+      const slice = buffer.subarray(offset + FRAME_HEADER_LEN, offset + FRAME_HEADER_LEN + payloadLen);
+      frames.push({ width, height, bgra: Buffer.from(slice) });
+      offset += FRAME_HEADER_LEN + payloadLen;
     }
-    offset += FRAME_HEADER_LEN + payloadLen;
   }
   return { frames, rest: buffer.subarray(offset) };
 }
@@ -126,20 +180,72 @@ async function getDesktopInfo(maxAgeMs = 300) {
   if (now - cachedInfo.at < maxAgeMs) return cachedInfo.info;
   const res = await sendControl({ cmd: 'ping' }, 800);
   const info = res && res.ok ? res : null;
-  cachedInfo = { at: now, info };
+  cachedInfo = { at: Date.now(), info };
   return info;
 }
 
+function isServiceOnlineSync() {
+  return !!(cachedInfo.info && cachedInfo.info.ok && (Date.now() - cachedInfo.at) < 10000);
+}
+
+function getCachedDesktopInfo() {
+  return cachedInfo.info;
+}
+
 async function isAvailable() {
-  const info = await getDesktopInfo();
+  const info = await getDesktopInfo(500);
   return !!(info && info.ok);
 }
 
 async function isLockedDesktop() {
-  const info = await getDesktopInfo(500);
+  const info = await getDesktopInfo(400);
   return !!(info && info.locked);
 }
 
+// -----------------------------------------------------------------------------
+// 后台桌面状态监控：会话期间实时感知 Default ↔ Winlogon 切换，驱动热切换抓屏源
+// -----------------------------------------------------------------------------
+const desktopWatchers = new Set();
+let watchTimer = null;
+let watchBusy = false;
+let lastWatchedSig = null;
+
+function watchDesktop(cb) {
+  if (process.platform !== 'win32' || typeof cb !== 'function') return () => {};
+  desktopWatchers.add(cb);
+  if (!watchTimer) {
+    const tick = async () => {
+      if (watchBusy || !desktopWatchers.size) return;
+      watchBusy = true;
+      try {
+        const info = await getDesktopInfo(0);
+        const sig = info ? `${info.ok}|${info.locked}|${info.desktop || ''}` : 'offline';
+        if (lastWatchedSig !== null && sig !== lastWatchedSig) {
+          for (const fn of Array.from(desktopWatchers)) {
+            try { fn(info); } catch (_) { /* ignore */ }
+          }
+        }
+        lastWatchedSig = sig;
+      } catch (_) { /* ignore */ }
+      finally { watchBusy = false; }
+    };
+    tick();
+    watchTimer = setInterval(tick, 600);
+    if (watchTimer.unref) watchTimer.unref();
+  }
+  return () => {
+    desktopWatchers.delete(cb);
+    if (!desktopWatchers.size && watchTimer) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+      lastWatchedSig = null;
+    }
+  };
+}
+
+// -----------------------------------------------------------------------------
+// 帧管道（接收服务推送的增量/完整帧）
+// -----------------------------------------------------------------------------
 let frameSock = null;
 let frameBuf = Buffer.alloc(0);
 let frameListener = null;
@@ -153,7 +259,7 @@ function stopFramePipe() {
   frameListener = null;
 }
 
-function connectFramePipe(onFrame, retry = 10) {
+function connectFramePipe(onFrame, retry = 15) {
   stopFramePipe();
   frameListener = onFrame;
   const tryConnect = (left) => {
@@ -163,7 +269,7 @@ function connectFramePipe(onFrame, retry = 10) {
     s.on('error', () => {
       if (frameSock === s) frameSock = null;
       if (left > 0 && frameListener) {
-        setTimeout(() => tryConnect(left - 1), 150);
+        setTimeout(() => tryConnect(left - 1), 120);
       }
     });
     s.on('data', (chunk) => {
@@ -176,7 +282,12 @@ function connectFramePipe(onFrame, retry = 10) {
       }
     });
     s.on('close', () => {
-      if (frameSock === s) frameSock = null;
+      if (frameSock === s) {
+        frameSock = null;
+        if (isCapturingFlag && frameListener) {
+          setTimeout(() => tryConnect(10), 200);
+        }
+      }
     });
   };
   tryConnect(retry);
@@ -188,12 +299,21 @@ function isCapturing() {
 }
 
 async function startCapture(opts, onFrame) {
-  const { x = 0, y = 0, width = 1920, height = 1080, fps = 20, quality = 62 } = opts || {};
-  const res = await sendControl({ cmd: 'start-capture', x, y, w: width, h: height, fps, quality }, 2500);
+  const { x = 0, y = 0, width = 1920, height = 1080, maxW = 1920, fps = 30 } = opts || {};
+  const res = await sendControl({ cmd: 'start-capture', x, y, w: width, h: height, maxW, fps }, 2500);
   if (!res || !res.ok) return { ok: false, err: (res && res.err) || 'service-unavailable' };
   isCapturingFlag = true;
   connectFramePipe(onFrame);
   return { ok: true };
+}
+
+async function updateCapture(opts) {
+  if (!isCapturingFlag) return { ok: false };
+  const payload = { cmd: 'update-capture' };
+  if (opts && Number.isFinite(opts.maxW)) payload.maxW = Math.max(0, Math.round(opts.maxW));
+  if (opts && Number.isFinite(opts.fps)) payload.fps = Math.max(5, Math.min(60, Math.round(opts.fps)));
+  const res = await sendControl(payload, 1000);
+  return { ok: !!(res && res.ok) };
 }
 
 async function stopCapture() {
@@ -202,27 +322,71 @@ async function stopCapture() {
   await sendControl({ cmd: 'stop-capture' }, 1000);
 }
 
-function formatInputCommand(evt) {
+async function sendSas() {
+  const res = await sendControl({ cmd: 'sas' }, 1500);
+  return !!(res && res.ok);
+}
+
+async function wakeDisplay() {
+  const res = await sendControl({ cmd: 'wake' }, 1000);
+  return !!(res && res.ok);
+}
+
+// -----------------------------------------------------------------------------
+// 输入格式化与低延迟合并队列（合并连续鼠标移动、跟踪按下状态防止粘键）
+// -----------------------------------------------------------------------------
+function formatInputCommand(evt, opts) {
   if (!evt || typeof evt !== 'object') return null;
-  if (evt.t === 'mm') return { cmd: 'input', t: 'mm', x: evt.x, y: evt.y };
-  if (evt.t === 'md' || evt.t === 'mu') return { cmd: 'input', t: evt.t, b: evt.b };
-  if (evt.t === 'wh') return { cmd: 'input', t: 'wh', dx: Math.round(evt.dx || 0), dy: Math.round(evt.dy || 0) };
+  if (evt.t === 'mm') {
+    const out = { cmd: 'input', t: 'mm', x: evt.x, y: evt.y };
+    if (opts && opts.physPos && Number.isFinite(opts.physPos.x) && Number.isFinite(opts.physPos.y)) {
+      out.px = Math.round(opts.physPos.x);
+      out.py = Math.round(opts.physPos.y);
+    }
+    return out;
+  }
+  if (evt.t === 'md' || evt.t === 'mu') {
+    const out = { cmd: 'input', t: evt.t, b: evt.b };
+    if (opts && opts.physPos && Number.isFinite(opts.physPos.x) && Number.isFinite(opts.physPos.y)) {
+      out.px = Math.round(opts.physPos.x);
+      out.py = Math.round(opts.physPos.y);
+    }
+    return out;
+  }
+  if (evt.t === 'wh') {
+    const scale = (v) => {
+      if (!v) return 0;
+      const mag = Math.max(1, Math.round(Math.abs(v) * 1.2));
+      return v > 0 ? mag : -mag;
+    };
+    return { cmd: 'input', t: 'wh', dx: scale(evt.dx || 0), dy: scale(evt.dy || 0) };
+  }
   if (evt.t === 'kd' || evt.t === 'ku') {
-    const vk = codeToVk(evt.code);
+    const fromPlatform = (opts && opts.fromPlatform) || evt.fromPlatform;
+    const translated = fromPlatform ? keymap.translateModifier(evt.code, fromPlatform, 'win') : evt.code;
+    const vk = codeToVk(translated);
     if (!vk) return null;
     return { cmd: 'input', t: evt.t, vk };
   }
   return null;
 }
 
-// 串行化输入发送队列：
-// - 键盘与点击/滚轮（kd/ku/md/mu/wh）严格保序、绝不丢弃；
-// - 鼠标移动（mm）自动合并覆盖未发出的旧坐标，彻底消除高频移动积压导致的卡顿与延迟！
-let inputQueue = [];
-let inputSending = false;
+const inputQueue = [];
+let inputRunning = false;
 let inputSock = null;
 let inputBuf = '';
 let inputWaiters = [];
+const heldSessions = new Map(); // connId -> { vks: Set<number>, buttons: Set<number> }
+
+function heldFor(connId) {
+  const key = String(connId || 'default');
+  let h = heldSessions.get(key);
+  if (!h) {
+    h = { vks: new Set(), buttons: new Set() };
+    heldSessions.set(key, h);
+  }
+  return h;
+}
 
 function resetInputSock() {
   if (inputSock) {
@@ -248,7 +412,7 @@ function getInputSock() {
     const timer = setTimeout(() => {
       try { s.destroy(); } catch (_) { /* ignore */ }
       done(null);
-    }, 1000);
+    }, 800);
     s.on('connect', () => {
       clearTimeout(timer);
       inputSock = s;
@@ -282,86 +446,211 @@ function getInputSock() {
   });
 }
 
-async function pumpInputQueue() {
-  if (inputSending) return;
-  inputSending = true;
-  try {
-    while (inputQueue.length > 0) {
-      const item = inputQueue.shift();
-      const s = await getInputSock();
-      if (!s) {
-        item.resolve(false);
-        continue;
-      }
-      const ok = await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          const i = inputWaiters.indexOf(done);
-          if (i !== -1) inputWaiters.splice(i, 1);
-          resolve(false);
-        }, 500);
-        const done = (res) => {
-          clearTimeout(timer);
-          resolve(res);
-        };
-        inputWaiters.push(done);
-        try {
-          s.write(`${JSON.stringify(item.cmd)}\n`);
-        } catch (_) {
-          resetInputSock();
-          done(false);
-        }
-      });
-      item.resolve(ok);
-    }
-  } finally {
-    inputSending = false;
-    if (inputQueue.length > 0) pumpInputQueue();
-  }
-}
-
-function sendInputOne(cmd) {
+async function writeInputCommand(cmd) {
+  const s = await getInputSock();
+  if (!s) return false;
   return new Promise((resolve) => {
-    // 如果队尾是待发送的鼠标移动 mm，新 mm 直接原地覆盖，避免 60~120Hz 移动堵塞管道
-    if (cmd && cmd.t === 'mm' && inputQueue.length > 0) {
-      const tail = inputQueue[inputQueue.length - 1];
-      if (tail.cmd && tail.cmd.t === 'mm') {
-        tail.cmd = cmd;
-        tail.resolve(true);
-        tail.resolve = resolve;
-        return;
-      }
+    const done = (ok) => {
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      const i = inputWaiters.indexOf(done);
+      if (i !== -1) inputWaiters.splice(i, 1);
+      resolve(false);
+    }, 500);
+    inputWaiters.push(done);
+    try {
+      s.write(`${JSON.stringify(cmd)}\n`);
+    } catch (_) {
+      resetInputSock();
+      done(false);
     }
-    inputQueue.push({ cmd, resolve });
-    pumpInputQueue();
   });
 }
 
-async function sendInput(evt) {
-  if (evt && evt.t === 'combo' && Array.isArray(evt.keys)) {
-    const vks = evt.keys.map((k) => codeToVk(k)).filter((v) => v > 0);
+function enqueueInput(cmd, coalesce = false) {
+  return new Promise((resolve) => {
+    if (coalesce && inputQueue.length) {
+      const last = inputQueue[inputQueue.length - 1];
+      if (last.coalesce) {
+        last.cmd = cmd;
+        last.resolvers.push(resolve);
+        return;
+      }
+    }
+    inputQueue.push({ cmd, coalesce, resolvers: [resolve] });
+    if (!inputRunning) drainInputQueue();
+  });
+}
+
+async function drainInputQueue() {
+  inputRunning = true;
+  while (inputQueue.length) {
+    const item = inputQueue.shift();
+    let ok = false;
+    try {
+      ok = await writeInputCommand(item.cmd);
+    } catch (_) {
+      ok = false;
+    }
+    for (const r of item.resolvers) {
+      try { r(ok); } catch (_) { /* ignore */ }
+    }
+  }
+  inputRunning = false;
+}
+
+async function sendInput(evt, opts) {
+  if (!evt || typeof evt !== 'object') return false;
+  const connId = opts && opts.connId;
+  if (evt.t === 'combo' && Array.isArray(evt.keys)) {
+    if (isCtrlAltDelKeys(evt.keys)) return sendSas();
+    const fromPlatform = (opts && opts.fromPlatform) || evt.fromPlatform;
+    const vks = evt.keys
+      .map((k) => codeToVk(fromPlatform ? keymap.translateModifier(k, fromPlatform, 'win') : k))
+      .filter((v) => v > 0);
     if (!vks.length) return false;
     let ok = true;
-    for (const vk of vks) ok = (await sendInputOne({ cmd: 'input', t: 'kd', vk })) && ok;
-    for (let i = vks.length - 1; i >= 0; i--) ok = (await sendInputOne({ cmd: 'input', t: 'ku', vk: vks[i] })) && ok;
+    for (const vk of vks) ok = (await enqueueInput({ cmd: 'input', t: 'kd', vk })) && ok;
+    for (let i = vks.length - 1; i >= 0; i--) ok = (await enqueueInput({ cmd: 'input', t: 'ku', vk: vks[i] })) && ok;
     return ok;
   }
-  const cmd = formatInputCommand(evt);
+  const cmd = formatInputCommand(evt, opts);
   if (!cmd) return false;
-  return sendInputOne(cmd);
+  if (connId) {
+    const h = heldFor(connId);
+    if (cmd.t === 'kd') h.vks.add(cmd.vk);
+    else if (cmd.t === 'ku') h.vks.delete(cmd.vk);
+    else if (cmd.t === 'md') h.buttons.add(cmd.b);
+    else if (cmd.t === 'mu') h.buttons.delete(cmd.b);
+  }
+  return enqueueInput(cmd, cmd.t === 'mm');
+}
+
+async function releaseAll(connId) {
+  const key = String(connId || 'default');
+  const h = heldSessions.get(key);
+  if (!h) return;
+  const vks = Array.from(h.vks);
+  const buttons = Array.from(h.buttons);
+  h.vks.clear();
+  h.buttons.clear();
+  heldSessions.delete(key);
+  for (let i = vks.length - 1; i >= 0; i--) {
+    await enqueueInput({ cmd: 'input', t: 'ku', vk: vks[i] }).catch(() => {});
+  }
+  for (const b of buttons) {
+    await enqueueInput({ cmd: 'input', t: 'mu', b }).catch(() => {});
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 服务二进制查找与一键管理员安装（对标 ToDesk 服务就绪体验）
+// -----------------------------------------------------------------------------
+function findServiceExe() {
+  if (process.platform !== 'win32') return null;
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'starry-night-service.exe'));
+  }
+  candidates.push(path.join(__dirname, '..', '..', 'native', 'win-service', 'starry-night-service.exe'));
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch (_) { /* ignore */ }
+  }
+  return null;
+}
+
+async function getServiceStatus() {
+  if (process.platform !== 'win32') {
+    return { supported: false, available: false, installed: false, exeFound: false };
+  }
+  const exe = findServiceExe();
+  const info = await getDesktopInfo(0);
+  if (info && info.ok) {
+    return {
+      supported: true,
+      available: true,
+      installed: true,
+      exeFound: !!exe,
+      version: info.version || '1',
+      desktop: info.desktop || '',
+      locked: !!info.locked,
+      sas: !!info.sas,
+      delta: !!info.delta,
+    };
+  }
+  // 管道不可用时查询服务是否已注册但停止
+  const installed = await new Promise((resolve) => {
+    execFile('sc.exe', ['query', 'StarryNightService'], { windowsHide: true, timeout: 2500 }, (err) => {
+      resolve(!err);
+    });
+  });
+  return {
+    supported: true,
+    available: false,
+    installed,
+    exeFound: !!exe,
+  };
+}
+
+async function installServiceElevated() {
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持系统服务模式' };
+  const exe = findServiceExe();
+  if (!exe) return { ok: false, error: '当前版本未包含服务程序 starry-night-service.exe，请安装完整版客户端' };
+  const escapedExe = exe.replace(/'/g, "''");
+  const psCmd = `$p = Start-Process -FilePath '${escapedExe}' -ArgumentList '--install' -Verb RunAs -PassThru -Wait; exit $p.ExitCode`;
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      { windowsHide: true, timeout: 60000 },
+      async (err) => {
+        if (err) {
+          resolve({ ok: false, error: '未获得管理员权限或服务安装失败' });
+          return;
+        }
+        // 等待服务管道就绪（最多 3 秒）
+        for (let i = 0; i < 15; i++) {
+          const info = await getDesktopInfo(0);
+          if (info && info.ok) {
+            resolve({ ok: true, status: await getServiceStatus() });
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        resolve({ ok: false, error: '服务已注册但未能启动，请检查系统服务管理器中的 StarryNightService' });
+      }
+    );
+  });
 }
 
 module.exports = {
   CTRL_PIPE,
   FRAME_PIPE,
   FRAME_HEADER_LEN,
+  DELTA_HEADER_LEN,
   codeToVk,
+  isCtrlAltDelKeys,
   parseFrames,
   formatInputCommand,
   getDesktopInfo,
+  getCachedDesktopInfo,
+  isServiceOnlineSync,
   isAvailable,
   isLockedDesktop,
+  watchDesktop,
   isCapturing,
   startCapture,
+  updateCapture,
   stopCapture,
+  sendSas,
+  wakeDisplay,
   sendInput,
+  releaseAll,
+  findServiceExe,
+  getServiceStatus,
+  installServiceElevated,
 };

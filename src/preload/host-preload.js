@@ -106,12 +106,21 @@ contextBridge.exposeInMainWorld('starryNight', {
   getDisplays: () => ipcRenderer.invoke('host:getDisplays'),
   getServiceDesktop: () => ipcRenderer.invoke('host:getServiceDesktop'),
   startServiceCapture: (opts) => ipcRenderer.invoke('host:startServiceCapture', opts),
+  updateServiceCapture: (opts) => ipcRenderer.invoke('host:updateServiceCapture', opts),
   stopServiceCapture: () => ipcRenderer.invoke('host:stopServiceCapture'),
+  sendSas: () => ipcRenderer.invoke('host:sendSas'),
+  wakeDisplay: () => ipcRenderer.invoke('host:wakeDisplay'),
   onServiceFrame: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_e, frame) => cb(frame);
     ipcRenderer.on('host:serviceFrame', listener);
     return () => ipcRenderer.removeListener('host:serviceFrame', listener);
+  },
+  onDesktopChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, info) => cb(info);
+    ipcRenderer.on('host:desktopChanged', listener);
+    return () => ipcRenderer.removeListener('host:desktopChanged', listener);
   },
   sendSignal: (data) => ipcRenderer.send('session:sendSignal', data),
   // 本地事件：{kind:'toast', msg}（主进程注入失败等提示，host 应转发为 ctrl 通道 {t:'toast', msg}）

@@ -28,6 +28,11 @@
     current: null,          // 当前显示器（含 sourceId）
     quality: 'balanced',
     clarity: 'auto',         // 传输清晰度（控制端选的，见 rtc-common CLARITY）
+    codecMode: 'auto',       // 编码偏好（auto=硬件 H.264 优先 | h264 | av1 | vp8）
+    usingServiceCapture: false, // 当前是否由 Windows 系统服务抓屏（锁屏/UAC/无头高帧率）
+    pinnedServiceCapture: false, // 因常规抓屏极慢或用户手动切换而锁定使用系统服务抓屏
+    desktopLocked: false,    // 当前远端桌面是否处于锁屏/安全桌面
+    desktopOff: null,        // 桌面切换监听注销函数
     resBusy: false,          // 正在修改分辨率
     stream: null,
     track: null,
@@ -241,34 +246,56 @@
     };
   }
 
+  function serviceCaptureParams() {
+    var q = R.QUALITY[state.quality] || R.QUALITY.balanced;
+    var maxW = 1920;
+    if (state.clarity === 'orig' || state.quality === 'hd' || state.quality === 'original') {
+      maxW = 0; // 原生分辨率不缩小
+    } else if (state.clarity === '1080') {
+      maxW = 1920;
+    } else if (state.clarity === '720') {
+      maxW = 1280;
+    } else {
+      maxW = q.maxWidth || 0;
+    }
+    var fps = Math.min(30, q.maxFramerate || 30);
+    return { maxW: maxW, fps: fps };
+  }
+
   async function startServiceStream(display) {
     if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
-    var fps = 20;
+    var cfg = serviceCaptureParams();
+    var phys = (display && display.physBounds) || { x: 0, y: 0, width: (display && display.width) || 1920, height: (display && display.height) || 1080 };
+    var initW = Math.max(640, cfg.maxW > 0 ? Math.min(phys.width, cfg.maxW) : phys.width);
+    var initH = Math.max(480, phys.width > 0 ? Math.round(phys.height * (initW / phys.width)) : phys.height);
     var canvas = document.createElement('canvas');
-    canvas.width = Math.min(1280, Math.max(640, display.width || 1280));
-    canvas.height = Math.max(360, Math.round((display.height || 720) * (canvas.width / (display.width || 1280))));
-    var ctx = canvas.getContext('2d');
-    var imgData = null;
-    var decoding = false;
+    canvas.width = initW;
+    canvas.height = initH;
+    var ctx = canvas.getContext('2d', { alpha: false });
+    var fullImg = ctx.createImageData(canvas.width, canvas.height);
+    var tileImg = null;
+    var tileW = 0;
+    var tileH = 0;
+    var jpegDecoding = false;
     var pendingJpeg = null;
 
     function drawJpegFrame(frame) {
-      if (decoding) {
-        // 丢弃旧帧，始终只解码最新帧，避免主线程积压
+      if (jpegDecoding) {
         pendingJpeg = frame;
         return;
       }
-      decoding = true;
+      jpegDecoding = true;
       var blob = new Blob([frame.jpeg], { type: 'image/jpeg' });
       createImageBitmap(blob).then(function (bmp) {
         if (canvas.width !== frame.width || canvas.height !== frame.height) {
           canvas.width = frame.width;
           canvas.height = frame.height;
+          fullImg = ctx.createImageData(frame.width, frame.height);
         }
         ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
         bmp.close();
-      }).catch(function () { /* 忽略损坏帧 */ }).finally(function () {
-        decoding = false;
+      }).catch(function () { /* ignore */ }).finally(function () {
+        jpegDecoding = false;
         if (pendingJpeg) {
           var next = pendingJpeg;
           pendingJpeg = null;
@@ -283,37 +310,53 @@
         drawJpegFrame(frame);
         return;
       }
-      if (!frame.bgra) return;
       if (canvas.width !== frame.width || canvas.height !== frame.height) {
         canvas.width = frame.width;
         canvas.height = frame.height;
-        imgData = ctx.createImageData(frame.width, frame.height);
+        fullImg = ctx.createImageData(frame.width, frame.height);
       }
-      if (!imgData) imgData = ctx.createImageData(canvas.width, canvas.height);
-      var src = frame.bgra;
-      var dst = imgData.data;
-      if (src.length === dst.length) {
-        dst.set(src);
-      } else {
-        dst.set(src.subarray(0, Math.min(src.length, dst.length)));
+      if (frame.delta && frame.rgba && frame.w > 0 && frame.h > 0) {
+        // PPDR 脏矩形增量帧：只重绘变化区域，管道与 IPC 开销降低数十至数百倍
+        if (!tileImg || tileW !== frame.w || tileH !== frame.h) {
+          tileImg = ctx.createImageData(frame.w, frame.h);
+          tileW = frame.w;
+          tileH = frame.h;
+        }
+        var dSrc = frame.rgba;
+        var dDst = tileImg.data;
+        if (dSrc.length === dDst.length) dDst.set(dSrc);
+        else dDst.set(dSrc.subarray(0, Math.min(dSrc.length, dDst.length)));
+        ctx.putImageData(tileImg, frame.x || 0, frame.y || 0);
+        return;
       }
-      ctx.putImageData(imgData, 0, 0);
+      if (frame.bgra) {
+        var src = frame.bgra;
+        var dst = fullImg.data;
+        if (src.length === dst.length) dst.set(src);
+        else dst.set(src.subarray(0, Math.min(src.length, dst.length)));
+        ctx.putImageData(fullImg, 0, 0);
+      }
     });
+
+    if (typeof ED.wakeDisplay === 'function') {
+      try { ED.wakeDisplay(); } catch (e) { /* ignore */ }
+    }
     var res = await ED.startServiceCapture({
-      x: 0,
-      y: 0,
-      width: display.width || canvas.width,
-      height: display.height || canvas.height,
-      fps: fps,
-      quality: 62
+      x: phys.x || 0,
+      y: phys.y || 0,
+      width: phys.width || 1920,
+      height: phys.height || 1080,
+      maxW: cfg.maxW,
+      fps: cfg.fps
     });
     if (!res || !res.ok) {
       off();
       throw new Error('service-capture-failed: ' + ((res && res.err) || 'unavailable'));
     }
-    var stream = canvas.captureStream(fps);
+    state.usingServiceCapture = true;
+    var stream = canvas.captureStream(cfg.fps);
     state.serviceStop = function () {
-      pendingJpeg = null;
+      state.usingServiceCapture = false;
       off();
       try { ED.stopServiceCapture(); } catch (e) { /* ignore */ }
     };
@@ -323,20 +366,19 @@
   async function captureDisplay(display) {
     if (ED.isFakeScreen || display.sourceId === 'fake') {
       if (state.fake) { state.fake.stop(); state.fake = null; }
-    if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
+      if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
       var mode = ED.fakeScreenMode || 'anim';
       var fake = mode === 'anim' ? createFakeStream(display) : createFakeDesktop(display, mode === 'desktop-cursor');
       state.fake = fake;
       return fake.stream;
     }
-    if (typeof display.sourceId === 'string' && display.sourceId.indexOf('service:') === 0 && typeof ED.startServiceCapture === 'function') {
+    if ((state.pinnedServiceCapture || (typeof display.sourceId === 'string' && display.sourceId.indexOf('service:') === 0)) && typeof ED.startServiceCapture === 'function') {
       if (state.fake) { state.fake.stop(); state.fake = null; }
-    if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
+      if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
       return startServiceStream(display);
     }
-    var scale = display.scaleFactor || 1;
-    var maxWidth = Math.min(7680, Math.max(640, Math.round((display.width || 1920) * scale)));
-    var maxHeight = Math.min(4320, Math.max(480, Math.round((display.height || 1080) * scale)));
+    var maxWidth = Math.min(7680, Math.max(640, Math.round(display.width || 1920)));
+    var maxHeight = Math.min(4320, Math.max(480, Math.round(display.height || 1080)));
     var stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
@@ -345,9 +387,6 @@
           chromeMediaSourceId: display.sourceId,
           maxWidth: maxWidth,
           maxHeight: maxHeight,
-          // 按最高档（60）抓：抓屏帧率在这里定死，之后 applyConstraints 只能往下调、调不上去（实测高清档只有 ~33fps）。
-          // 画面不变时不出新帧，静止时不多耗流量；各档的实际帧率由编码器 maxFramerate 限制。
-          // 抓得越密，画面变化到被抓到的等待越短（30fps 平均等 ~16ms，60fps ~8ms）
           maxFrameRate: CAPTURE_FPS
         }
       }
@@ -394,6 +433,10 @@
         track.applyConstraints(captureConstraints(q)).catch(function () { /* 部分采集源不支持 */ });
       }
     }
+    // 同步更新服务抓屏的目标分辨率与帧率（锁屏或无头服务抓屏下切画质/清晰度立即生效）
+    if (state.usingServiceCapture && typeof ED.updateServiceCapture === 'function') {
+      ED.updateServiceCapture(serviceCaptureParams()).catch(function () { /* ignore */ });
+    }
     var sender = state.sender;
     if (!sender) return false;
     var params = sender.getParameters();
@@ -401,12 +444,12 @@
     var size = trackSize(track, state.current);
     var w = size.w;
     var enc = params.encodings[0];
-    // 首帧前把编码器码率上限压到 FIRST_FRAME_BPS（关键帧小），发送仍按带宽估计起点（SEND_BWE）的速度发，首帧更快到；第一次 perfTick 时恢复
+    // 首帧前把编码器码率上限压到 FIRST_FRAME_BPS（1.5 Mbps），第一次 perfTick 时恢复到档位上限
     enc.maxBitrate = state.firstCap ? Math.min(state.abr.bitrate, R.FIRST_FRAME_BPS) : state.abr.bitrate;
     enc.maxFramerate = q.maxFramerate;
-    // 编码尺寸：清晰度「自动」跟随画质档的宽度上限，选了原画 / 1080p / 720p 就按它（rtc-common encodeScale）；
-    // 编码跟不上时再乘上自动降级的倍数（最后手段，见 perfTick）
-    enc.scaleResolutionDownBy = R.encodeScale(size.w, size.h, level, state.clarity) * R.autoResFactor(state.autoRes);
+    // 原画档（noAutoRes）或显式原画清晰度下不做自动降分辨率
+    var autoFactor = (q.noAutoRes || state.clarity === 'orig') ? 1 : R.autoResFactor(state.autoRes);
+    enc.scaleResolutionDownBy = R.encodeScale(size.w, size.h, level, state.clarity) * autoFactor;
     // 帧率和分辨率都不让 WebRTC 自己降（旧版本不认 maintain-framerate-and-resolution 时退到 maintain-resolution，再不行就不设）；
     // 我们降到最后一级仍跟不上时交还 WebRTC（maintain-framerate：它可以再降分辨率保帧率）
     var prefs = (state.autoRes.handoff ? R.HANDOFF_PREFERENCES : R.DEGRADATION_PREFERENCES).concat([null]);
@@ -520,7 +563,9 @@
    */
   function armCodecWarm() {
     state.codecWarm = null;
-    if (R.tierCodec(state.quality) === R.VIDEO_CODEC_FALLBACK) return;
+    // 默认硬件 H.264 优先，首帧本身只要 ~20ms，无需 VP8 → AV1 暖机切换；仅在显式 AV1 或无 H.264 时启用
+    var want = R.tierCodec(state.quality, state.codecMode);
+    if (want !== 'video/av1') return;
     if (!negotiatedCodec(R.VIDEO_CODEC_FALLBACK) || !negotiatedCodec('video/av1')) return;
     state.codecWarm = R.createCodecWarm(Date.now());
   }
@@ -595,11 +640,11 @@
       }
       if (!state.codecNoSwitch && r.codec) {
         var av1 = 'video/av1';
-        var tier = R.tierCodec(state.quality);
+        var tier = R.tierCodec(state.quality, state.codecMode);
         var cur0 = String(r.codec).toLowerCase();
         var retried = false;
         var warmed = '';
-        if (state.codecWarm && tier !== av1) state.codecWarm = null; // 流畅档本来就用 VP8
+        if (state.codecWarm && tier !== av1) state.codecWarm = null;
         if (state.codecWarm) {
           var wm = R.codecWarmStep(state.codecWarm, sample, Date.now());
           state.codecWarm = wm.state;
@@ -617,10 +662,11 @@
             retried = true;
           }
         }
-        // 该用的编码器：流畅档 VP8；均衡 / 高清 AV1，AV1 太慢退回后等再试之前用 VP8
-        var want = tier === av1 && !state.codecRetry && !state.codecWarm ? av1 : String(R.VIDEO_CODEC_FALLBACK).toLowerCase();
-        if (cur0 !== want) {
-          await useCodec(want, retried ? '再试 AV1' : warmed ? warmed + '，换 AV1' : '画质 ' + state.quality);
+        var want = tier;
+        if (tier === av1 && (state.codecRetry || state.codecWarm)) want = String(R.VIDEO_CODEC_FALLBACK).toLowerCase();
+        // 目标编码器已协商且与当前不同才切；若对端没协商目标编码器（如 H.264 不可用）则保留当前编码器
+        if (cur0 !== want && negotiatedCodec(want)) {
+          await useCodec(want, retried ? '再试 AV1' : warmed ? warmed + '，换 AV1' : '编码偏好 ' + state.codecMode);
           return;
         }
         if (cur0 === av1) {
@@ -628,9 +674,10 @@
           var f = R.codecFallbackStep(state.codecFb, sample);
           state.codecFb = f.state;
           if (f.fallback) { await fallbackCodec(r); return; }
-          if (f.state.slow > 0) return; // AV1 可能太慢：先看要不要换 VP8（换的同时降一级），这期间不单独降分辨率
+          if (f.state.slow > 0) return;
         }
       }
+      if (q.noAutoRes || state.clarity === 'orig') return;
       var step = R.autoResStep(state.autoRes, sample, Date.now());
       state.autoRes = step.state;
       if (step.changed) {
@@ -652,16 +699,99 @@
   }
 
   /**
-   * 抓屏极慢（对方没有显示器 / 显示器已关闭：Chromium DXGI 每帧等 500ms 再退 GDI，约 1fps）：对方在动鼠标而采集只有 1–2fps，
-   * 告诉控制端（每会话一次；旧版控制端不认识这条消息，忽略）。见 rtc-common SLOW_CAPTURE
+   * 抓屏极慢（对方没有显示器 / 显示器已关闭 / 混合显卡 DXGI 500ms 超时，实测 0.4–1fps）：
+   * 若 Windows 系统服务在线，立即自动热切换至系统服务高速抓屏（DXGI Desktop Duplication / 可复用 GDI，30fps）！
+   * 服务不可用时再提示控制端。
    */
   function checkSlowCapture(r, moves) {
     var sc = R.slowCaptureStep(state.slowCap, { cap: r.cap, dt: r.dt, moves: moves });
     state.slowCap = sc.state;
     if (!sc.slow || state.slowCapSent) return;
     state.slowCapSent = true;
-    log('抓屏极慢：对方移动鼠标时采集只有 ' + sc.fps.toFixed(1) + 'fps（可能没有接显示器或显示器已关闭；Chromium 每帧先等 DXGI 500ms 再退 GDI），已提示控制端');
+    log('抓屏极慢：对方移动鼠标时采集只有 ' + sc.fps.toFixed(1) + 'fps');
+    if (state.hostPlatform === 'win' && !state.usingServiceCapture && typeof ED.getServiceDesktop === 'function' && typeof ED.startServiceCapture === 'function') {
+      ED.getServiceDesktop().then(function (info) {
+        if (info && info.ok && !state.closing && !state.usingServiceCapture) {
+          log('检测到系统服务在线，自动切换至系统服务高速抓屏引擎以解决 1fps 慢抓屏');
+          state.pinnedServiceCapture = true;
+          state.switching = state.switching.then(function () {
+            if (state.closing || !state.current) return;
+            return recapture(state.current, '自动切换系统服务高速抓屏');
+          }).then(function () {
+            toast('检测到对方常规抓屏帧率过低，已自动切换为系统服务高速抓屏引擎');
+            sendDesktopState();
+          }).catch(function () {
+            R.sendJson(state.ctrl, { t: 'cap-slow', fps: Math.round(sc.fps * 10) / 10 });
+          });
+          return;
+        }
+        R.sendJson(state.ctrl, { t: 'cap-slow', fps: Math.round(sc.fps * 10) / 10 });
+      }).catch(function () {
+        R.sendJson(state.ctrl, { t: 'cap-slow', fps: Math.round(sc.fps * 10) / 10 });
+      });
+      return;
+    }
     R.sendJson(state.ctrl, { t: 'cap-slow', fps: Math.round(sc.fps * 10) / 10 });
+  }
+
+  /** 向控制端同步当前远端桌面状态（锁屏/安全桌面、抓屏引擎、是否支持 Ctrl+Alt+Del） */
+  function sendDesktopState(infoOverride) {
+    if (!state.ctrl || state.ctrl.readyState !== 'open') return;
+    var emit = function (info) {
+      var locked = !!(info && info.locked);
+      state.desktopLocked = locked;
+      R.sendJson(state.ctrl, {
+        t: 'desktop-state',
+        locked: locked,
+        desktop: (info && info.desktop) || '',
+        mode: state.usingServiceCapture ? 'service' : 'desktop',
+        serviceOnline: !!(info && info.ok),
+        sas: !!(info && info.ok && info.sas !== false)
+      });
+    };
+    if (infoOverride !== undefined) { emit(infoOverride); return; }
+    if (state.hostPlatform === 'win' && typeof ED.getServiceDesktop === 'function') {
+      ED.getServiceDesktop().then(emit).catch(function () { emit(null); });
+    } else {
+      emit(null);
+    }
+  }
+
+  /** 实时响应 Windows 桌面在 Default ↔ Winlogon（锁屏 / UAC）间的切换，无缝热切换抓屏引擎 */
+  function onDesktopChanged(info) {
+    if (state.closing || !state.current || ED.isFakeScreen) return;
+    var locked = !!(info && info.locked);
+    var prevLocked = state.desktopLocked;
+    state.desktopLocked = locked;
+    log('桌面状态变化', JSON.stringify(info || {}));
+
+    if (locked && !state.usingServiceCapture && typeof ED.startServiceCapture === 'function') {
+      state.switching = state.switching.then(async function () {
+        if (state.closing || !state.current || state.usingServiceCapture) return;
+        var target = Object.assign({}, state.current, { sourceId: 'service:0', locked: true });
+        await recapture(target, '进入锁屏/安全桌面，热切换至系统服务抓屏');
+        toast('对方进入锁屏/安全桌面，已自动启用服务穿透模式（支持键鼠与 Ctrl+Alt+Del）');
+        sendDesktopState(info);
+      }).catch(function (e) { log('锁屏切换服务抓屏失败', e); });
+    } else if (!locked && prevLocked && state.usingServiceCapture && !state.pinnedServiceCapture) {
+      // 解锁回普通桌面：等待 DWM 稳定后热切回 desktopCapturer 60fps
+      setTimeout(function () {
+        if (state.closing || state.desktopLocked || state.pinnedServiceCapture || !state.usingServiceCapture) return;
+        state.switching = state.switching.then(async function () {
+          if (state.closing || state.desktopLocked || state.pinnedServiceCapture) return;
+          var fresh = await ED.getDisplays();
+          if (!Array.isArray(fresh) || !fresh.length) return;
+          var target = fresh.find(function (d) { return d.primary; }) || fresh[0];
+          if (String(target.sourceId || '').indexOf('service:') === 0) return;
+          state.displays = fresh;
+          await recapture(target, '屏幕已解锁，切换回常规高速抓屏');
+          sendDisplays();
+          sendDesktopState(info);
+        }).catch(function (e) { log('解锁恢复常规抓屏失败', e); });
+      }, 450);
+    } else {
+      sendDesktopState(info);
+    }
   }
 
   // ---------------------------------------------------------------- 弱网自适应码率
@@ -960,10 +1090,6 @@
       case 'combo':
         if (!Array.isArray(msg.keys) || !msg.keys.length) return;
         evt.keys = msg.keys.filter(function (k) { return typeof k === 'string'; }).slice(0, 8);
-        if (state.hostPlatform === 'win' && isCtrlAltDel(evt.keys)) {
-          toast('Windows 系统限制，无法远程发送 Ctrl+Alt+Del');
-          return;
-        }
         break;
       case 'release-all':
         break;
@@ -1026,6 +1152,42 @@
           applyQuality(msg.level, '控制端选择').then(function () { if (wasAuto) sendAbr(null); sendAutoRes(); });
         }
         break;
+      case 'codec':
+        if (R.isCodecMode(msg.mode)) {
+          state.codecMode = msg.mode;
+          state.codecRetry = null;
+          state.codecWarm = null;
+          state.codecNoSwitch = false;
+          var targetMime = R.tierCodec(state.quality, state.codecMode);
+          useCodec(targetMime, '控制端切换编码 ' + msg.mode).catch(function () {});
+        }
+        break;
+      case 'sas':
+        if (state.hostPlatform === 'win' && typeof ED.sendSas === 'function') {
+          ED.sendSas().then(function (ok) {
+            if (!ok) toast('发送 Ctrl+Alt+Del 需要对方启用 Windows 系统服务模式');
+          }).catch(function () {});
+        }
+        break;
+      case 'capture-mode':
+        if (state.hostPlatform === 'win' && typeof ED.startServiceCapture === 'function') {
+          var wantSvc = msg.mode === 'service';
+          state.pinnedServiceCapture = wantSvc;
+          state.switching = state.switching.then(async function () {
+            if (state.closing || !state.current) return;
+            if (wantSvc) {
+              await recapture(Object.assign({}, state.current, { sourceId: 'service:0' }), '控制端切换至服务高速抓屏');
+              toast('已切换为系统服务抓屏引擎（DXGI/GDI）');
+            } else {
+              var fresh = await ED.getDisplays();
+              var tgt = (Array.isArray(fresh) && fresh.find(function (d) { return String(d.id) === String(state.current.id); })) || (fresh && fresh[0]) || state.current;
+              await recapture(tgt, '控制端切换至标准抓屏');
+              toast('已切换为标准桌面抓屏引擎');
+            }
+            sendDesktopState();
+          }).catch(function (e) { toast('切换抓屏模式失败：' + ((e && e.message) || e)); });
+        }
+        break;
       default:
         break;
     }
@@ -1036,6 +1198,7 @@
     if (state.fake && state.fake.refresh) state.fake.refresh();
     sendCursorCaps();
     sendDisplays();
+    sendDesktopState();
     // 先告诉控制端「支持分辨率功能、正在读取」（旧版被控端不发 res-list，控制端据此判断版本），
     // 再读列表（Windows 要跑 PowerShell，约 1~2 秒）
     R.sendJson(state.ctrl, { t: 'res-list', loading: true });
@@ -1437,6 +1600,9 @@
   async function start() {
     if (!ED) { log('缺少 window.starryNight'); return; }
     ED.onSignal(onSignal);
+    if (typeof ED.onDesktopChanged === 'function') {
+      state.desktopOff = ED.onDesktopChanged(onDesktopChanged);
+    }
 
     var session = await ED.getSession();
     state.session = session || {};
@@ -1539,6 +1705,7 @@
       try { ED.input({ t: 'release-all', displayId: state.current.id }); } catch (e) { /* ignore */ }
     }
     if (state.fake) { state.fake.stop(); state.fake = null; }
+    if (state.desktopOff) { try { state.desktopOff(); } catch (e) { /* ignore */ } state.desktopOff = null; }
     if (state.serviceStop) { try { state.serviceStop(); } catch (e) { /* ignore */ } state.serviceStop = null; }
     if (state.stream) state.stream.getTracks().forEach(function (t) { t.stop(); });
     if (state.track) state.track.stop();

@@ -9,7 +9,7 @@ const { sanitizeSaved: sanitizeOverlayPos } = require('./overlay-logic');
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_SERVER = 'wss://desk.prompt2app.dev';
 const LEGACY_DEFAULT_SERVERS = ['ws://127.0.0.1:7788'];
-const QUALITIES = ['smooth', 'balanced', 'hd'];
+const QUALITIES = ['smooth', 'balanced', 'hd', 'original'];
 const VERIFY_MODES = ['temp', 'fixed', 'both'];
 const MAX_DEVICES = 200;
 

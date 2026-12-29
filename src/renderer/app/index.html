@@ -104,6 +104,19 @@
           </div>
         </div>
 
+        <!-- Windows 系统服务模式提示条（锁屏 / UAC / 高帧率穿透） -->
+        <div class="perm-banner hidden" id="service-banner">
+          <span class="perm-banner-icon" data-icon="shield"></span>
+          <div class="perm-banner-text">
+            <strong>未启用系统服务模式（锁屏与 UAC 远控支持）</strong>
+            <span id="service-banner-desc">启用系统服务后，对方在锁屏界面、UAC 授权框及管理员窗口下均可正常操作键盘鼠标，并支持发送 Ctrl+Alt+Del 与 DXGI 高速采集。</span>
+          </div>
+          <div class="perm-banner-actions">
+            <button class="btn btn-small btn-primary" id="service-btn-install" type="button">一键启用服务模式</button>
+            <button class="btn btn-small" id="service-btn-recheck" type="button">重新检测</button>
+          </div>
+        </div>
+
         <!-- 星桥连接 -->
         <section class="page active" id="page-assist">
           <div class="starry-hero">

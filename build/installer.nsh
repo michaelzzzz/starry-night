@@ -12,12 +12,13 @@
   DetailPrint "正在停止 繁星 服务与进程…"
   nsExec::Exec `"$SYSDIR\sc.exe" stop StarryNightService`
   Pop $0
-  nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "starry-night-service.exe"`
+  Sleep 800
+  nsExec::Exec `"$SYSDIR\taskkill.exe" /F /T /IM "starry-night-service.exe"`
   Pop $0
   nsExec::Exec `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
   Pop $0
-  ; 等进程完全退出、释放文件
-  Sleep 1000
+  ; 等进程完全退出、释放文件锁
+  Sleep 1200
   Pop $0
 !macroend
 

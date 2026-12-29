@@ -137,6 +137,11 @@ function createUpdateChecker(opts) {
   let stopped = false;
 
   async function check(manual) {
+    if (!opts.url) {
+      const res = { status: 'latest', info: null, manual };
+      if (!stopped && manual && opts.onResult) opts.onResult(res);
+      return res;
+    }
     let res;
     try {
       const doc = await opts.fetchJson(opts.url);
@@ -169,7 +174,7 @@ function createUpdateChecker(opts) {
   }
 
   return {
-    start() { stopped = false; if (!timer) schedule(FIRST_DELAY_MS); },
+    start() { stopped = false; if (!timer && opts.url) schedule(FIRST_DELAY_MS); },
     stop() { stopped = true; if (timer) ct(timer); timer = null; },
     check: (manual) => check(!!manual),
     /** 最近一次查到、比当前新的版本（跳过的也算；由调用方决定是否显示） */

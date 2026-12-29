@@ -84,15 +84,27 @@
       </div>
 
       <div class="tb-item has-menu" id="menu-quality">
-        <button class="tb-btn" data-menu="quality" title="画质">
+        <button class="tb-btn" data-menu="quality" title="画质与编码策略">
           <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-          <span id="tb-quality-label">均衡</span>
+          <span id="tb-quality-label">高清</span>
           <svg class="caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
         </button>
-        <div class="menu" id="quality-list">
-          <button class="menu-item" data-quality="smooth"><span class="check"></span>流畅<small>2 Mbps · 30 帧</small></button>
-          <button class="menu-item" data-quality="balanced"><span class="check"></span>均衡<small>5 Mbps · 60 帧</small></button>
-          <button class="menu-item" data-quality="hd"><span class="check"></span>高清<small>12 Mbps · 60 帧</small></button>
+        <div class="menu quality-menu" id="quality-list">
+          <div class="menu-title">画质档位（对标原画级清晰度）</div>
+          <button class="menu-item" data-quality="smooth"><span class="check"></span>流畅<small>3 Mbps · 30 帧</small></button>
+          <button class="menu-item" data-quality="balanced"><span class="check"></span>高清<small>8 Mbps · 60 帧</small></button>
+          <button class="menu-item" data-quality="hd"><span class="check"></span>超清<small>16 Mbps · 原生</small></button>
+          <button class="menu-item" data-quality="original"><span class="check"></span>原画<small>28 Mbps · 极速无损</small></button>
+          <div class="menu-sep"></div>
+          <div class="menu-title">编码引擎（优先硬件低延迟）</div>
+          <button class="menu-item selected" data-codec="auto"><span class="check"></span>智能极速<small>硬件 H.264 优先</small></button>
+          <button class="menu-item" data-codec="h264"><span class="check"></span>H.264 硬件<small>低延迟</small></button>
+          <button class="menu-item" data-codec="av1"><span class="check"></span>AV1 超清<small>更省流量</small></button>
+          <button class="menu-item" data-codec="vp8"><span class="check"></span>VP8 兼容<small>通用回退</small></button>
+          <div class="menu-sep" id="cap-mode-sep" hidden></div>
+          <div class="menu-title" id="cap-mode-title" hidden>被控端采集引擎</div>
+          <button class="menu-item selected" id="cap-mode-auto" data-cap-mode="auto" hidden><span class="check"></span>标准采集<small>自动适配</small></button>
+          <button class="menu-item" id="cap-mode-service" data-cap-mode="service" hidden><span class="check"></span>服务高速引擎<small>DXGI / 锁屏穿透</small></button>
         </div>
       </div>
 
@@ -149,15 +161,36 @@
       </button>
       <input type="file" id="file-input" multiple hidden>
 
+      <button class="tb-btn icon-only" id="btn-shot" data-action="screenshot" title="高清截图保存本地">
+        <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      </button>
+
       <span class="tb-sep"></span>
-      <div class="tb-stats" id="tb-stats" title="延迟 · 码率 · 分辨率 · 帧率 · 连接类型">
-        <span id="st-rtt">-- ms</span>
-        <span id="st-bitrate">--</span>
-        <span id="st-res">--</span>
-        <span id="st-fps">-- fps</span>
-        <span id="st-path" class="path"></span>
-        <span id="st-abr" class="abr" hidden>自动降码率</span>
-        <span id="st-autores" class="abr" hidden>临时降清晰度</span>
+      <div class="tb-item has-menu" id="menu-stats">
+        <button class="tb-btn tb-stats" id="tb-stats" data-menu="stats" title="点击展开详细性能监控">
+          <span id="st-rtt">-- ms</span>
+          <span id="st-bitrate">--</span>
+          <span id="st-res">--</span>
+          <span id="st-fps">-- fps</span>
+          <span id="st-path" class="path"></span>
+          <span id="st-abr" class="abr" hidden>自动降码率</span>
+          <span id="st-autores" class="abr" hidden>临时降清晰度</span>
+        </button>
+        <div class="menu stats-panel" id="stats-panel">
+          <div class="menu-title">实时链路与编解码监控</div>
+          <div class="stats-grid">
+            <div class="sg-item"><span>网络延迟</span><strong id="sp-rtt">-- ms</strong></div>
+            <div class="sg-item"><span>实时帧率</span><strong id="sp-fps">-- fps</strong></div>
+            <div class="sg-item"><span>实时码率</span><strong id="sp-bitrate">--</strong></div>
+            <div class="sg-item"><span>画面像素</span><strong id="sp-res">--</strong></div>
+            <div class="sg-item"><span>编码引擎</span><strong id="sp-codec">--</strong></div>
+            <div class="sg-item"><span>解码耗时</span><strong id="sp-decode">--</strong></div>
+            <div class="sg-item"><span>丢包 / 抖动</span><strong id="sp-loss">--</strong></div>
+            <div class="sg-item"><span>连接路径</span><strong id="sp-path">--</strong></div>
+            <div class="sg-item"><span>采集模式</span><strong id="sp-capture">标准采集</strong></div>
+            <div class="sg-item"><span>桌面状态</span><strong id="sp-desktop">常规桌面</strong></div>
+          </div>
+        </div>
       </div>
       <span class="tb-sep"></span>
 
@@ -176,6 +209,11 @@
     <button id="toolbar-handle" data-action="expand" title="展开工具栏">
       <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
     </button>
+    <div id="lock-pill" class="lock-pill" hidden>
+      <span class="lock-dot"></span>
+      <span id="lock-pill-text">对方处于锁屏 / 安全桌面（服务穿透模式已启用）</span>
+      <button class="lock-pill-btn" data-action="send-sas" type="button">发送 Ctrl+Alt+Del</button>
+    </div>
   </div>
 
   <!-- 网络提示条 -->
