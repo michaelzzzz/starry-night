@@ -32,6 +32,10 @@
     more: F('<circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/>'),
     search: S('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/>'),
     close: S('<path d="M6 6l12 12M18 6L6 18"/>'),
+    winMin: S('<path d="M5 12h14"/>'),
+    winMax: S('<rect x="5" y="5" width="14" height="14" rx="1.5"/>'),
+    winRestore: S('<rect x="5" y="8" width="11" height="11" rx="1.5"/><path d="M8 8V6a1.5 1.5 0 0 1 1.5-1.5H18A1.5 1.5 0 0 1 19.5 6v8.5A1.5 1.5 0 0 1 18 16h-2"/>'),
+    winClose: S('<path d="M6 6l12 12M18 6L6 18"/>'),
     download: S('<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/>'),
     edit: S('<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
     trash: S('<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/>'),
@@ -1255,6 +1259,47 @@
       const b = e.target.closest('[data-update]');
       if (b) onUpdateAction(b.dataset.update);
     });
+
+    // Windows 无边框自定义标题栏：最小化 / 最大化 / 关闭与纯 JS 拖动（彻底避开 Win32 模态循环）
+    if (typeof api.winControl === 'function') {
+      const bMin = $('#btn-win-min');
+      const bMax = $('#btn-win-max');
+      const bClose = $('#btn-win-close');
+      if (bMin) bMin.addEventListener('click', () => api.winControl('minimize'));
+      if (bMax) bMax.addEventListener('click', () => api.winControl('maximize'));
+      if (bClose) bClose.addEventListener('click', () => api.winControl('close'));
+      if (typeof api.onWinMaximized === 'function' && bMax) {
+        api.onWinMaximized((maxed) => {
+          bMax.innerHTML = ic(maxed ? 'winRestore' : 'winMax');
+          bMax.title = maxed ? '还原窗口' : '最大化';
+        });
+      }
+      if (api.platform !== 'mac' && typeof api.winDragStart === 'function') {
+        let draggingWin = false;
+        const onWinMove = () => { if (draggingWin) api.winDragMove(); };
+        const onWinUp = () => {
+          if (!draggingWin) return;
+          draggingWin = false;
+          api.winDragEnd();
+          window.removeEventListener('mousemove', onWinMove);
+          window.removeEventListener('mouseup', onWinUp);
+        };
+        $$('.drag').forEach((bar) => {
+          bar.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || e.target.closest('button, input, label, a, .topbar-actions')) return;
+            draggingWin = true;
+            api.winDragStart();
+            window.addEventListener('mousemove', onWinMove);
+            window.addEventListener('mouseup', onWinUp);
+          });
+          bar.addEventListener('dblclick', (e) => {
+            if (e.target.closest('button, input, label, a, .topbar-actions')) return;
+            api.winControl('maximize');
+          });
+        });
+        window.addEventListener('blur', onWinUp);
+      }
+    }
 
     window.addEventListener('focus', () => {
       const platform = (state && state.platform) || api.platform;

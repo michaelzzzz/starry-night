@@ -257,7 +257,7 @@ function createMainWindow(showOnReady) {
     minHeight: 600,
     show: false,
     title: '繁星',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#070b18',
     webPreferences: {
       preload: path.join(PRELOAD_DIR, 'app-preload.js'),
       contextIsolation: true,
@@ -270,9 +270,18 @@ function createMainWindow(showOnReady) {
   if (IS_MAC) {
     opts.titleBarStyle = 'hiddenInset';
   } else {
+    // Windows 使用无边框自定义深色标题栏：点击最小化/最大化/关闭与拖动均走普通事件与 IPC，
+    // 彻底避开 Windows 原生 WM_NCLBUTTONDOWN（DefWindowProc 模态跟踪循环），远程最小化繁星自身窗口永不卡死
+    opts.frame = false;
     opts.autoHideMenuBar = true;
   }
   mainWindow = new BrowserWindow(opts);
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:winMaximized', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:winMaximized', false);
+  });
   mainWindow.once('ready-to-show', () => {
     if (showOnReady) mainWindow.show();
   });
@@ -767,6 +776,51 @@ function registerIpc() {
 
   handle('app:quit', ['app'], () => {
     setImmediate(quitApp);
+  });
+
+  // 无边框窗口控制（Windows 自定义标题栏）：完全不触发 Win32 WM_NCLBUTTONDOWN 模态循环
+  handle('app:winControl', ['app'], (r, e, action) => {
+    assert(action === 'minimize' || action === 'maximize' || action === 'close');
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (action === 'minimize') {
+      mainWindow.minimize();
+    } else if (action === 'maximize') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      else mainWindow.maximize();
+    } else if (action === 'close') {
+      mainWindow.close();
+    }
+  });
+
+  let winDrag = null;
+  on('app:winDragStart', ['app'], () => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) {
+      winDrag = null;
+      return;
+    }
+    const { screen: scr } = require('electron');
+    winDrag = {
+      cursor: scr.getCursorScreenPoint(),
+      bounds: mainWindow.getBounds(),
+    };
+  });
+
+  on('app:winDragMove', ['app'], () => {
+    if (!winDrag || !mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+    const { screen: scr } = require('electron');
+    const p = scr.getCursorScreenPoint();
+    const dx = p.x - winDrag.cursor.x;
+    const dy = p.y - winDrag.cursor.y;
+    mainWindow.setBounds({
+      x: winDrag.bounds.x + dx,
+      y: winDrag.bounds.y + dy,
+      width: winDrag.bounds.width,
+      height: winDrag.bounds.height,
+    });
+  });
+
+  on('app:winDragEnd', ['app'], () => {
+    winDrag = null;
   });
 
   // ===== viewer / host 共用 =====

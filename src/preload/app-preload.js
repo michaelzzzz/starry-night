@@ -31,6 +31,16 @@ contextBridge.exposeInMainWorld('starryNight', {
   getServiceStatus: () => ipcRenderer.invoke('app:getServiceStatus'),
   installService: () => ipcRenderer.invoke('app:installService'),
   quit: () => ipcRenderer.invoke('app:quit'),
+  winControl: (action) => ipcRenderer.invoke('app:winControl', action),
+  winDragStart: () => ipcRenderer.send('app:winDragStart'),
+  winDragMove: () => ipcRenderer.send('app:winDragMove'),
+  winDragEnd: () => ipcRenderer.send('app:winDragEnd'),
+  onWinMaximized: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, maxed) => cb(!!maxed);
+    ipcRenderer.on('app:winMaximized', listener);
+    return () => ipcRenderer.removeListener('app:winMaximized', listener);
+  },
   // 新版本提醒（见 src/main/update.js）
   getUpdate: () => ipcRenderer.invoke('app:getUpdate'),
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),

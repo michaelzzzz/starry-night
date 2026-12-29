@@ -170,9 +170,15 @@ async function init(m) {
   if (!cfg.fake) {
     const n = inj.loadNut();
     if (!n) {
-      ready.nut = false;
-      const e = inj.nutError();
-      ready.error = e && e.message ? e.message : '缺少输入组件';
+      // Windows 系统服务在线时即使 nut-js 不可用也保活独立输入子进程，避免回退主进程 UI 线程
+      const svcOk = serviceBridge ? await serviceBridge.isAvailable().catch(() => false) : false;
+      if (!svcOk) {
+        ready.nut = false;
+        const e = inj.nutError();
+        ready.error = e && e.message ? e.message : '缺少输入组件';
+      } else {
+        console.log('nut-js 未加载，独立输入子进程改由 StarryNightService 管道注入');
+      }
     } else if (process.platform === 'win32') {
       // 诊断用：nut 看到的主屏尺寸（应等于主显示器物理像素，不等说明 DPI 感知不对，坐标会偏）。
       // 只在 Windows 取：mac 上 libnut 任何调用都会在未授权时弹「辅助功能」请求，不能在没有输入时就弹
