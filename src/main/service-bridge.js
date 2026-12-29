@@ -244,11 +244,204 @@ function watchDesktop(cb) {
   };
 }
 
+/**
+ * O(N) 流式帧解析器：将管道分片攒在数组里，仅在凑齐完整一帧后才执行一次合并解析，
+ * 彻底消除 1080p 8.3MB 帧按 64KB 切片每片 Buffer.concat 导致 544MB 内存拷贝抖动的问题。
+ */
+function createFrameStreamParser(onFrame) {
+  let chunks = [];
+  let totalLen = 0;
+  let needLen = FRAME_HEADER_LEN;
+  const maxPayload = 64 * 1024 * 1024;
+
+  function peekHeader(len) {
+    if (chunks.length === 1) return chunks[0].subarray(0, len);
+    const out = Buffer.allocUnsafe(len);
+    let copied = 0;
+    for (let i = 0; i < chunks.length && copied < len; i++) {
+      const take = Math.min(chunks[i].length, len - copied);
+      chunks[i].copy(out, copied, 0, take);
+      copied += take;
+    }
+    return out;
+  }
+
+  function computeNeeded() {
+    if (totalLen < FRAME_HEADER_LEN) return FRAME_HEADER_LEN;
+    const h16 = peekHeader(FRAME_HEADER_LEN);
+    const tag = h16.subarray(0, 4);
+    if (tag.equals(FRAME_MAGIC_DELTA)) {
+      if (totalLen < DELTA_HEADER_LEN) return DELTA_HEADER_LEN;
+      const h32 = peekHeader(DELTA_HEADER_LEN);
+      const width = h32.readUInt32LE(4);
+      const height = h32.readUInt32LE(8);
+      const x = h32.readUInt32LE(12);
+      const y = h32.readUInt32LE(16);
+      const w = h32.readUInt32LE(20);
+      const h = h32.readUInt32LE(24);
+      const payloadLen = h32.readUInt32LE(28);
+      if (width > 0 && height > 0 && w > 0 && h > 0 && x + w <= width && y + h <= height &&
+          payloadLen === w * h * 4 && payloadLen <= maxPayload) {
+        return DELTA_HEADER_LEN + payloadLen;
+      }
+      return 0; // 异常头，交由 parseFrames 重新对齐魔数
+    }
+    if (tag.equals(FRAME_MAGIC_JPEG)) {
+      const width = h16.readUInt32LE(4);
+      const height = h16.readUInt32LE(8);
+      const payloadLen = h16.readUInt32LE(12);
+      if (width > 0 && height > 0 && payloadLen > 0 && payloadLen <= 8 * 1024 * 1024) {
+        return FRAME_HEADER_LEN + payloadLen;
+      }
+      return 0;
+    }
+    if (tag.equals(FRAME_MAGIC_FULL)) {
+      const width = h16.readUInt32LE(4);
+      const height = h16.readUInt32LE(8);
+      const payloadLen = h16.readUInt32LE(12);
+      if (width > 0 && height > 0 && payloadLen === width * height * 4 && payloadLen <= maxPayload) {
+        return FRAME_HEADER_LEN + payloadLen;
+      }
+      return 0;
+    }
+    return 0; // 噪声前缀，立即重同步
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk || !chunk.length) return;
+      chunks.push(chunk);
+      totalLen += chunk.length;
+      if (needLen === FRAME_HEADER_LEN || needLen === DELTA_HEADER_LEN) {
+        needLen = computeNeeded();
+      }
+      if (needLen > 0 && totalLen < needLen) return;
+      const merged = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalLen);
+      const { frames, rest } = parseFrames(merged);
+      if (rest.length) {
+        chunks = [Buffer.from(rest)];
+        totalLen = rest.length;
+        needLen = computeNeeded();
+      } else {
+        chunks = [];
+        totalLen = 0;
+        needLen = FRAME_HEADER_LEN;
+      }
+      for (const f of frames) {
+        try { onFrame(f); } catch (_) { /* ignore */ }
+      }
+    },
+    reset() {
+      chunks = [];
+      totalLen = 0;
+      needLen = FRAME_HEADER_LEN;
+    },
+  };
+}
+
+/**
+ * 脏矩形合并器（主进程背压用）：当渲染进程正在上传上一帧到 WebGL 时，
+ * 将新到达的多个局部增量帧实时合并到单一 RGBA 画布并扩展脏边界框，彻底消除多帧排队导致的慢动作延迟且不丢像素。
+ */
+function createFrameCoalescer() {
+  let width = 0;
+  let height = 0;
+  let canvas = null;
+  let dirty = null; // { x0, y0, x1, y1 }
+  let pendingJpeg = null;
+
+  function ensureCanvas(w, h) {
+    if (width !== w || height !== h || !canvas || canvas.length !== w * h * 4) {
+      width = w;
+      height = h;
+      canvas = Buffer.alloc(w * h * 4);
+      dirty = { x0: 0, y0: 0, x1: w, y1: h };
+    }
+  }
+
+  return {
+    push(frame) {
+      if (!frame || !frame.width || !frame.height) return;
+      if (frame.jpeg) {
+        pendingJpeg = frame;
+        return;
+      }
+      ensureCanvas(frame.width, frame.height);
+      if (frame.delta && frame.rgba && frame.w > 0 && frame.h > 0) {
+        const rx = Math.max(0, Math.min(width, frame.x || 0));
+        const ry = Math.max(0, Math.min(height, frame.y || 0));
+        const rw = Math.max(0, Math.min(width - rx, frame.w));
+        const rh = Math.max(0, Math.min(height - ry, frame.h));
+        if (!rw || !rh) return;
+        const srcStride = frame.w * 4;
+        const dstStride = width * 4;
+        const copyBytes = rw * 4;
+        if (rx === 0 && rw === width && srcStride === dstStride) {
+          frame.rgba.copy(canvas, ry * dstStride, 0, Math.min(frame.rgba.length, rh * dstStride));
+        } else {
+          for (let row = 0; row < rh; row++) {
+            const sOff = row * srcStride;
+            const dOff = (ry + row) * dstStride + rx * 4;
+            if (sOff + copyBytes <= frame.rgba.length) {
+              frame.rgba.copy(canvas, dOff, sOff, sOff + copyBytes);
+            }
+          }
+        }
+        if (!dirty) dirty = { x0: rx, y0: ry, x1: rx + rw, y1: ry + rh };
+        else {
+          if (rx < dirty.x0) dirty.x0 = rx;
+          if (ry < dirty.y0) dirty.y0 = ry;
+          if (rx + rw > dirty.x1) dirty.x1 = rx + rw;
+          if (ry + rh > dirty.y1) dirty.y1 = ry + rh;
+        }
+      } else if (frame.bgra) {
+        frame.bgra.copy(canvas, 0, 0, Math.min(frame.bgra.length, canvas.length));
+        dirty = { x0: 0, y0: 0, x1: width, y1: height };
+      }
+    },
+    hasPending() {
+      return !!(pendingJpeg || dirty);
+    },
+    take() {
+      if (pendingJpeg) {
+        const j = pendingJpeg;
+        pendingJpeg = null;
+        return j;
+      }
+      if (!dirty || !canvas || !width || !height) return null;
+      const { x0, y0, x1, y1 } = dirty;
+      dirty = null;
+      const rw = x1 - x0;
+      const rh = y1 - y0;
+      if (rw <= 0 || rh <= 0) return null;
+      const payloadLen = rw * rh * 4;
+      const out = Buffer.allocUnsafe(payloadLen);
+      if (x0 === 0 && y0 === 0 && rw === width && rh === height) {
+        canvas.copy(out, 0, 0, payloadLen);
+      } else {
+        const srcStride = width * 4;
+        const dstStride = rw * 4;
+        for (let row = 0; row < rh; row++) {
+          canvas.copy(out, row * dstStride, (y0 + row) * srcStride + x0 * 4, (y0 + row) * srcStride + x1 * 4);
+        }
+      }
+      return { delta: true, width, height, x: x0, y: y0, w: rw, h: rh, rgba: out };
+    },
+    reset() {
+      width = 0;
+      height = 0;
+      canvas = null;
+      dirty = null;
+      pendingJpeg = null;
+    },
+  };
+}
+
 // -----------------------------------------------------------------------------
 // 帧管道（接收服务推送的增量/完整帧）
 // -----------------------------------------------------------------------------
 let frameSock = null;
-let frameBuf = Buffer.alloc(0);
+let frameParser = null;
 let frameListener = null;
 
 function stopFramePipe() {
@@ -256,13 +449,19 @@ function stopFramePipe() {
     try { frameSock.destroy(); } catch (_) { /* ignore */ }
     frameSock = null;
   }
-  frameBuf = Buffer.alloc(0);
+  if (frameParser) {
+    frameParser.reset();
+    frameParser = null;
+  }
   frameListener = null;
 }
 
 function connectFramePipe(onFrame, retry = 15) {
   stopFramePipe();
   frameListener = onFrame;
+  frameParser = createFrameStreamParser((f) => {
+    if (frameListener) frameListener(f);
+  });
   const tryConnect = (left) => {
     if (!frameListener) return;
     const s = net.createConnection(FRAME_PIPE);
@@ -274,17 +473,13 @@ function connectFramePipe(onFrame, retry = 15) {
       }
     });
     s.on('data', (chunk) => {
-      if (!frameListener) return;
-      frameBuf = frameBuf.length ? Buffer.concat([frameBuf, chunk]) : chunk;
-      const { frames, rest } = parseFrames(frameBuf);
-      frameBuf = rest;
-      for (const f of frames) {
-        try { frameListener(f); } catch (_) { /* ignore */ }
-      }
+      if (!frameListener || !frameParser) return;
+      frameParser.push(chunk);
     });
     s.on('close', () => {
       if (frameSock === s) {
         frameSock = null;
+        if (frameParser) frameParser.reset();
         if (isCapturingFlag && frameListener) {
           setTimeout(() => tryConnect(10), 200);
         }
@@ -746,6 +941,8 @@ module.exports = {
   codeToVk,
   isCtrlAltDelKeys,
   parseFrames,
+  createFrameStreamParser,
+  createFrameCoalescer,
   formatInputCommand,
   getDesktopInfo,
   getCachedDesktopInfo,

@@ -1,7 +1,7 @@
 {
   "name": "starry-night",
   "productName": "繁星",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "繁星（Starry Night）：极简科技风跨平台互联工具，基于 AGPL-3.0 开源协议构建。",
   "main": "src/main/main.js",
   "license": "AGPL-3.0-only",

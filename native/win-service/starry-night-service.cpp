@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <climits>
 #include <string>
 #include <vector>
 #include <deque>
@@ -134,19 +135,56 @@ static std::string WideToUtf8(const std::wstring& w) {
     return out;
 }
 
-static bool ReadLine(HANDLE h, std::string& out) {
-    out.clear();
-    char ch = 0;
-    DWORD read = 0;
-    while (ReadFile(h, &ch, 1, &read, nullptr) && read == 1) {
-        if (ch == '\n') return true;
-        if (ch != '\r') {
-            out.push_back(ch);
-            if (out.size() > 65536) return false;
+class PipeLineReader {
+public:
+    void Reset() {
+        buf_.clear();
+        pos_ = 0;
+    }
+
+    bool ReadLine(HANDLE h, std::string& out) {
+        out.clear();
+        for (;;) {
+            size_t nl = buf_.find('\n', pos_);
+            if (nl != std::string::npos) {
+                size_t len = nl - pos_;
+                if (len > 0 && buf_[nl - 1] == '\r') len--;
+                out.assign(buf_.data() + pos_, len);
+                pos_ = nl + 1;
+                if (pos_ >= buf_.size()) {
+                    buf_.clear();
+                    pos_ = 0;
+                } else if (pos_ > 4096) {
+                    buf_.erase(0, pos_);
+                    pos_ = 0;
+                }
+                return true;
+            }
+            if (buf_.size() - pos_ > 65536) {
+                Reset();
+                return false;
+            }
+            char tmp[4096];
+            DWORD read = 0;
+            if (!ReadFile(h, tmp, sizeof(tmp), &read, nullptr) || read == 0) {
+                if (pos_ < buf_.size()) {
+                    size_t len = buf_.size() - pos_;
+                    if (len > 0 && buf_.back() == '\r') len--;
+                    out.assign(buf_.data() + pos_, len);
+                    Reset();
+                    return !out.empty();
+                }
+                Reset();
+                return false;
+            }
+            buf_.append(tmp, read);
         }
     }
-    return !out.empty();
-}
+
+private:
+    std::string buf_;
+    size_t pos_ = 0;
+};
 
 static bool WriteAll(HANDLE h, const void* data, DWORD len) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
@@ -402,8 +440,15 @@ public:
     }
 
     void Enqueue(const InputTask& task) {
-        std::string curDesk = QueryInputDesktopName();
+        // 节流 OpenInputDesktop 检查（250Hz 鼠标移动每 250ms 检查一次，点击/按键 80ms），避免每帧内核调用阻塞管道
+        DWORD now = GetTickCount();
+        DWORD checkGap = (task.type == "mm") ? 250u : 80u;
+        std::string curDesk;
         bool needSwitch = false;
+        if (lastDeskCheckTick_ == 0 || (now - lastDeskCheckTick_) >= checkGap) {
+            curDesk = QueryInputDesktopName();
+            lastDeskCheckTick_ = now;
+        }
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (stopAll_) return;
@@ -499,6 +544,7 @@ private:
     std::deque<InputTask> queue_;
     std::thread worker_;
     std::string workerDesk_;
+    DWORD lastDeskCheckTick_ = 0;
     bool workerStop_ = false;
     bool stopAll_ = false;
 };
@@ -534,17 +580,27 @@ public:
 
     CursorSnapshot Query() {
         std::lock_guard<std::mutex> qlk(queryMu_);
-        std::string curDesk = QueryInputDesktopName();
+        DWORD now = GetTickCount();
+        std::string curDesk;
         bool needRecreate = false;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (stopAll_) return CursorSnapshot{};
-            if (!started_ || (!curDesk.empty() && curDesk != workerDesk_)) {
+            if (!started_) {
+                needRecreate = true;
+            }
+        }
+        if (!needRecreate && (lastDeskCheckTick_ == 0 || (now - lastDeskCheckTick_) >= 350)) {
+            curDesk = QueryInputDesktopName();
+            lastDeskCheckTick_ = now;
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!curDesk.empty() && curDesk != workerDesk_) {
                 needRecreate = true;
             }
         }
         if (needRecreate) {
             RecreateWorker();
+            lastDeskCheckTick_ = now;
         }
         uint64_t myReq = 0;
         {
@@ -673,6 +729,7 @@ private:
     std::condition_variable doneCv_;
     std::thread worker_;
     std::string workerDesk_;
+    DWORD lastDeskCheckTick_ = 0;
     CursorSnapshot last_;
     uint64_t reqId_ = 0;
     uint64_t doneId_ = 0;
@@ -768,10 +825,21 @@ static void DrawCursorOnRgba(
     ReleaseDC(nullptr, hScreen);
 }
 
-// 发送脏矩形增量帧（PPDR）：若尺寸变更或客户端重连则自动发送完整帧
+struct DirtyHint {
+    bool valid = false;
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+};
+
+// 发送脏矩形增量帧（PPDR）：若尺寸变更或客户端重连则自动发送完整帧；
+// 若 DXGI 提供了硬件脏矩形提示（hint），仅扫描脏区内部行，大幅减少 CPU 比较开销并复用 tileBuf 零每帧分配。
 static void SendDeltaFrame(
     const uint8_t* curRgba, int outW, int outH,
+    const DirtyHint& hint,
     std::vector<uint8_t>& prevRgba, int& prevW, int& prevH,
+    std::vector<uint8_t>& tileBuf,
     uint64_t& lastPipeGen, DWORD& lastSendTick) {
     uint64_t curGen = g_framePipeGen.load();
     bool forceFull = (curGen != lastPipeGen) || (prevW != outW) || (prevH != outH) ||
@@ -781,22 +849,29 @@ static void SendDeltaFrame(
     DWORD now = GetTickCount();
 
     if (!forceFull) {
+        int scanY0 = hint.valid ? std::max(0, hint.y0) : 0;
+        int scanY1 = hint.valid ? std::min(outH, hint.y1) : outH;
+        int scanX0 = hint.valid ? std::max(0, hint.x0) : 0;
+        int scanX1 = hint.valid ? std::min(outW, hint.x1) : outW;
         int minX = outW, minY = outH, maxX = -1, maxY = -1;
         const size_t rowBytes = (size_t)outW * 4;
-        for (int y = 0; y < outH; y++) {
-            const uint8_t* rCur = curRgba + (size_t)y * rowBytes;
-            const uint8_t* rPrev = prevRgba.data() + (size_t)y * rowBytes;
-            if (std::memcmp(rCur, rPrev, rowBytes) == 0) continue;
-            if (y < minY) minY = y;
-            maxY = y;
-            const uint32_t* pCur = reinterpret_cast<const uint32_t*>(rCur);
-            const uint32_t* pPrev = reinterpret_cast<const uint32_t*>(rPrev);
-            int x0 = 0;
-            while (x0 < outW && pCur[x0] == pPrev[x0]) x0++;
-            int x1 = outW - 1;
-            while (x1 > x0 && pCur[x1] == pPrev[x1]) x1--;
-            if (x0 < minX) minX = x0;
-            if (x1 > maxX) maxX = x1;
+        const size_t scanBytes = (scanX1 > scanX0) ? (size_t)(scanX1 - scanX0) * 4 : 0;
+        if (scanBytes > 0) {
+            for (int y = scanY0; y < scanY1; y++) {
+                const uint8_t* rCur = curRgba + (size_t)y * rowBytes;
+                const uint8_t* rPrev = prevRgba.data() + (size_t)y * rowBytes;
+                if (std::memcmp(rCur + (size_t)scanX0 * 4, rPrev + (size_t)scanX0 * 4, scanBytes) == 0) continue;
+                if (y < minY) minY = y;
+                maxY = y;
+                const uint32_t* pCur = reinterpret_cast<const uint32_t*>(rCur);
+                const uint32_t* pPrev = reinterpret_cast<const uint32_t*>(rPrev);
+                int x0 = scanX0;
+                while (x0 < scanX1 && pCur[x0] == pPrev[x0]) x0++;
+                int x1 = scanX1 - 1;
+                while (x1 > x0 && pCur[x1] == pPrev[x1]) x1--;
+                if (x0 < minX) minX = x0;
+                if (x1 > maxX) maxX = x1;
+            }
         }
         if (maxY < minY || maxX < minX) {
             // 画面完全静止：每 2s 仅保活 1 个极小 2x2 块（避免 8MB 重复传输）
@@ -811,14 +886,14 @@ static void SendDeltaFrame(
     }
 
     const uint32_t payloadLen = (uint32_t)((size_t)rw * rh * 4);
-    std::vector<uint8_t> tile(payloadLen);
+    tileBuf.resize(payloadLen);
     if (rx == 0 && ry == 0 && rw == outW && rh == outH) {
-        std::memcpy(tile.data(), curRgba, payloadLen);
+        std::memcpy(tileBuf.data(), curRgba, payloadLen);
     } else {
         const size_t dstStride = (size_t)rw * 4;
         for (int row = 0; row < rh; row++) {
             std::memcpy(
-                tile.data() + (size_t)row * dstStride,
+                tileBuf.data() + (size_t)row * dstStride,
                 curRgba + ((size_t)(ry + row) * outW + rx) * 4,
                 dstStride);
         }
@@ -839,7 +914,7 @@ static void SendDeltaFrame(
     {
         std::lock_guard<std::mutex> lk(g_framePipeMu);
         if (g_framePipe != INVALID_HANDLE_VALUE) {
-            if (WriteAll(g_framePipe, header, sizeof(header)) && WriteAll(g_framePipe, tile.data(), payloadLen)) {
+            if (WriteAll(g_framePipe, header, sizeof(header)) && WriteAll(g_framePipe, tileBuf.data(), payloadLen)) {
                 sentOk = true;
             } else {
                 CloseHandle(g_framePipe);
@@ -941,7 +1016,8 @@ public:
     }
 
     // 返回：1=拿到新帧，0=超时无变化，-1=设备丢失/不可用需回退 GDI
-    int Capture(int maxW, bool drawCursor, std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    int Capture(int maxW, bool drawCursor, bool allowPartial, std::vector<uint8_t>& outRgba, int& outW, int& outH, DirtyHint& hint) {
+        hint = DirtyHint{};
         if (!ready_ || !dupl_) return -1;
         DXGI_OUTDUPL_FRAME_INFO info = {};
         IDXGIResource* res = nullptr;
@@ -950,6 +1026,53 @@ public:
         if (FAILED(hr) || !res) {
             Release();
             return -1;
+        }
+
+        // 仅硬件鼠标移动、画面零像素变化且无需绘制光标时直接跳过，避免 60Hz 空跑 8.3MB GPU/CPU 拷贝！
+        if (!drawCursor && info.LastPresentTime.QuadPart == 0 && info.AccumulatedFrames == 0) {
+            res->Release();
+            dupl_->ReleaseFrame();
+            return 0;
+        }
+
+        // 读取 DXGI 硬件脏矩形元数据（必须在 ReleaseFrame 之前调用）
+        bool hasPartialDirty = false;
+        int dirtyX0 = 0, dirtyY0 = 0, dirtyX1 = 0, dirtyY1 = 0;
+        if (allowPartial && !drawCursor && info.TotalMetadataBufferSize > 0) {
+            if (metaBuf_.size() < info.TotalMetadataBufferSize) {
+                metaBuf_.resize(info.TotalMetadataBufferSize);
+            }
+            UINT moveBytes = 0;
+            HRESULT hrMove = dupl_->GetFrameMoveRects(
+                (UINT)metaBuf_.size(),
+                reinterpret_cast<DXGI_OUTDUPL_MOVE_RECT*>(metaBuf_.data()),
+                &moveBytes);
+            if (SUCCEEDED(hrMove) && moveBytes == 0) {
+                UINT dirtyBytes = 0;
+                HRESULT hrDirty = dupl_->GetFrameDirtyRects(
+                    (UINT)metaBuf_.size(),
+                    reinterpret_cast<RECT*>(metaBuf_.data()),
+                    &dirtyBytes);
+                UINT count = dirtyBytes / (UINT)sizeof(RECT);
+                if (SUCCEEDED(hrDirty) && count > 0) {
+                    const RECT* rects = reinterpret_cast<const RECT*>(metaBuf_.data());
+                    int minX = INT_MAX, minY = INT_MAX, maxX = 0, maxY = 0;
+                    for (UINT i = 0; i < count; i++) {
+                        if (rects[i].right <= rects[i].left || rects[i].bottom <= rects[i].top) continue;
+                        if (rects[i].left < minX) minX = rects[i].left;
+                        if (rects[i].top < minY) minY = rects[i].top;
+                        if (rects[i].right > maxX) maxX = rects[i].right;
+                        if (rects[i].bottom > maxY) maxY = rects[i].bottom;
+                    }
+                    if (minX < maxX && minY < maxY) {
+                        hasPartialDirty = true;
+                        dirtyX0 = minX;
+                        dirtyY0 = minY;
+                        dirtyX1 = maxX;
+                        dirtyY1 = maxY;
+                    }
+                }
+            }
         }
 
         ID3D11Texture2D* tex = nullptr;
@@ -995,10 +1118,28 @@ public:
         srcW_ = stagingW_;
         srcH_ = stagingH_;
         CalcOutSize(srcW_, srcH_, maxW, outW, outH);
-        outRgba.resize((size_t)outW * outH * 4);
+        const size_t fullBytes = (size_t)outW * outH * 4;
+        const bool partialConvert = hasPartialDirty && hasFullFrame_ && (outW == srcW_) && (outH == srcH_) && (outRgba.size() == fullBytes);
+        if (!partialConvert) {
+            outRgba.resize(fullBytes);
+        }
 
         const uint8_t* srcBase = static_cast<const uint8_t*>(mapped.pData);
-        if (outW == srcW_ && outH == srcH_) {
+        if (partialConvert) {
+            int cx0 = std::max(0, std::min(outW, dirtyX0));
+            int cy0 = std::max(0, std::min(outH, dirtyY0));
+            int cx1 = std::max(cx0, std::min(outW, dirtyX1));
+            int cy1 = std::max(cy0, std::min(outH, dirtyY1));
+            for (int y = cy0; y < cy1; y++) {
+                const uint32_t* sRow = reinterpret_cast<const uint32_t*>(srcBase + (size_t)y * mapped.RowPitch);
+                uint32_t* dRow = reinterpret_cast<uint32_t*>(outRgba.data() + (size_t)y * outW * 4);
+                for (int x = cx0; x < cx1; x++) {
+                    uint32_t px = sRow[x];
+                    dRow[x] = ((px & 0x00FF0000u) >> 16) | (px & 0x0000FF00u) | ((px & 0x000000FFu) << 16) | 0xFF000000u;
+                }
+            }
+            hint = DirtyHint{ true, cx0, cy0, cx1, cy1 };
+        } else if (outW == srcW_ && outH == srcH_) {
             for (int y = 0; y < outH; y++) {
                 const uint32_t* sRow = reinterpret_cast<const uint32_t*>(srcBase + (size_t)y * mapped.RowPitch);
                 uint32_t* dRow = reinterpret_cast<uint32_t*>(outRgba.data() + (size_t)y * outW * 4);
@@ -1021,6 +1162,7 @@ public:
             }
         }
         context_->Unmap(staging_, 0);
+        hasFullFrame_ = true;
 
         // 合成硬件鼠标指针（DXGI 复制流默认不含独立硬件指针；控制端使用 0ms 本机指针时跳过以彻底消除双指针重影）
         if (drawCursor) {
@@ -1033,6 +1175,7 @@ public:
 
     void Release() {
         ready_ = false;
+        hasFullFrame_ = false;
         if (staging_) { staging_->Release(); staging_ = nullptr; }
         if (dupl_) { dupl_->Release(); dupl_ = nullptr; }
         if (context_) { context_->Release(); context_ = nullptr; }
@@ -1051,6 +1194,8 @@ private:
     int stagingW_ = 0;
     int stagingH_ = 0;
     bool ready_ = false;
+    bool hasFullFrame_ = false;
+    std::vector<uint8_t> metaBuf_;
 };
 
 // -----------------------------------------------------------------------------
@@ -1160,17 +1305,23 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
     GdiCapturer gdi;
     std::vector<uint8_t> curRgba;
     std::vector<uint8_t> prevRgba;
+    std::vector<uint8_t> tileBuf;
     int prevW = 0, prevH = 0;
     uint64_t lastPipeGen = 0;
     DWORD lastSendTick = 0;
     DWORD nextDxgiTryTick = 0;
+    DWORD lastDeskCheckTick = 0;
 
     int lastDxgiX = 0, lastDxgiY = 0;
     bool lastDrawCursor = g_cap.drawCursor.load();
     while (g_running && g_cap.active.load()) {
-        std::string curDesk = QueryInputDesktopName();
-        if (!curDesk.empty() && !targetDesk.empty() && curDesk != targetDesk) {
-            break; // 桌面已切换（Default ↔ Winlogon），跳出重建干净线程
+        DWORD t0 = GetTickCount();
+        if (lastDeskCheckTick == 0 || (t0 - lastDeskCheckTick) >= 250) {
+            std::string curDesk = QueryInputDesktopName();
+            lastDeskCheckTick = t0;
+            if (!curDesk.empty() && !targetDesk.empty() && curDesk != targetDesk) {
+                break; // 桌面已切换（Default ↔ Winlogon），跳出重建干净线程
+            }
         }
 
         int capX = g_cap.x.load();
@@ -1182,7 +1333,6 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
         bool drawCursor = g_cap.drawCursor.load();
         bool drawCursorChanged = (drawCursor != lastDrawCursor);
         double frameMs = 1000.0 / fps;
-        DWORD t0 = GetTickCount();
         LARGE_INTEGER qpcStart = {};
         QueryPerformanceCounter(&qpcStart);
 
@@ -1195,6 +1345,9 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
 
         bool gotFrame = false;
         int outW = capW, outH = capH;
+        DirtyHint hint;
+        bool allowPartial = (g_framePipeGen.load() == lastPipeGen) && !drawCursorChanged &&
+                            (prevW > 0 && prevH > 0) && (curRgba.size() == (size_t)prevW * prevH * 4);
 
         // 常规桌面优先尝试 DXGI Desktop Duplication（1-3ms 硬件抓屏）；锁屏/安全桌面或 DXGI 失败时自动走可复用 GDI
         if (!secureDesk) {
@@ -1210,13 +1363,14 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
                 }
             }
             if (dxgi.IsReady()) {
-                int r = dxgi.Capture(maxW, drawCursor, curRgba, outW, outH);
+                int r = dxgi.Capture(maxW, drawCursor, allowPartial, curRgba, outW, outH, hint);
                 if (r == 1) {
                     gotFrame = true;
                 } else if (r == 0) {
                     // DXGI 无新画面：若新连接刚接入或 drawCursor 刚切换，立即用 GDI 补发一帧以消除残留指针
                     if (g_framePipeGen.load() != lastPipeGen || drawCursorChanged) {
                         CalcOutSize(capW, capH, maxW, outW, outH);
+                        hint = DirtyHint{};
                         gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, drawCursor, curRgba);
                     }
                 } else {
@@ -1227,12 +1381,13 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
 
         if (!gotFrame && (secureDesk || !dxgi.IsReady())) {
             CalcOutSize(capW, capH, maxW, outW, outH);
+            hint = DirtyHint{};
             gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, drawCursor, curRgba);
         }
 
         if (gotFrame) {
             lastDrawCursor = drawCursor;
-            SendDeltaFrame(curRgba.data(), outW, outH, prevRgba, prevW, prevH, lastPipeGen, lastSendTick);
+            SendDeltaFrame(curRgba.data(), outW, outH, hint, prevRgba, prevW, prevH, tileBuf, lastPipeGen, lastSendTick);
         }
 
         LARGE_INTEGER qpcEnd = {};
@@ -1326,8 +1481,9 @@ static int RunAgent() {
             continue;
         }
         if (ConnectNamedPipe(hp, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
+            PipeLineReader reader;
             std::string line;
-            while (g_running && ReadLine(hp, line)) {
+            while (g_running && reader.ReadLine(hp, line)) {
                 std::string cmd = JsonGetString(line, "cmd");
                 if (cmd == "query-desktop") {
                     std::string cur = QueryInputDesktopName();
@@ -1429,12 +1585,14 @@ static std::mutex g_agentMu;
 static PROCESS_INFORMATION g_agentProc = {};
 static DWORD g_agentSessionId = 0xFFFFFFFF;
 static HANDLE g_agentPipe = INVALID_HANDLE_VALUE;
+static PipeLineReader g_agentReader;
 
 static void StopAgentLocked() {
     if (g_agentPipe != INVALID_HANDLE_VALUE) {
         WriteLine(g_agentPipe, "{\"cmd\":\"quit\"}");
         CloseHandle(g_agentPipe);
         g_agentPipe = INVALID_HANDLE_VALUE;
+        g_agentReader.Reset();
     }
     if (g_agentProc.hProcess) {
         if (WaitForSingleObject(g_agentProc.hProcess, 1500) != WAIT_OBJECT_0) {
@@ -1514,18 +1672,20 @@ static bool SendAgentCommand(const std::string& jsonLine, std::string& reply) {
             continue;
         }
 
-        if (WriteLine(g_agentPipe, jsonLine) && ReadLine(g_agentPipe, reply)) {
+        if (WriteLine(g_agentPipe, jsonLine) && g_agentReader.ReadLine(g_agentPipe, reply)) {
             return true;
         }
         CloseHandle(g_agentPipe);
         g_agentPipe = INVALID_HANDLE_VALUE;
+        g_agentReader.Reset();
     }
     return false;
 }
 
 static void HandleCtrlClient(HANDLE hp) {
+    PipeLineReader reader;
     std::string line;
-    while (g_running && ReadLine(hp, line)) {
+    while (g_running && reader.ReadLine(hp, line)) {
         std::string cmd = JsonGetString(line, "cmd");
         if (cmd == "ping") {
             DWORD sid = WTSGetActiveConsoleSessionId();
@@ -1536,13 +1696,13 @@ static void HandleCtrlClient(HANDLE hp) {
                 bool locked = IsSecureDesktopName(desk);
                 char buf[320];
                 std::snprintf(buf, sizeof(buf),
-                    "{\"ok\":true,\"version\":\"4\",\"sessionId\":%lu,\"desktop\":\"%s\",\"locked\":%s,\"sas\":true,\"delta\":true,\"cursor\":true}",
+                    "{\"ok\":true,\"version\":\"5\",\"sessionId\":%lu,\"desktop\":\"%s\",\"locked\":%s,\"sas\":true,\"delta\":true,\"cursor\":true}",
                     (unsigned long)sid, desk.c_str(), locked ? "true" : "false");
                 WriteLine(hp, buf);
             } else {
                 char buf[320];
                 std::snprintf(buf, sizeof(buf),
-                    "{\"ok\":true,\"version\":\"4\",\"sessionId\":%lu,\"desktop\":\"\",\"locked\":false,\"sas\":true,\"delta\":true,\"cursor\":true}",
+                    "{\"ok\":true,\"version\":\"5\",\"sessionId\":%lu,\"desktop\":\"\",\"locked\":false,\"sas\":true,\"delta\":true,\"cursor\":true}",
                     (unsigned long)sid);
                 WriteLine(hp, buf);
             }

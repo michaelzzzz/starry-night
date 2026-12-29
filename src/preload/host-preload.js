@@ -116,6 +116,7 @@ contextBridge.exposeInMainWorld('starryNight', {
     ipcRenderer.on('host:serviceFrame', listener);
     return () => ipcRenderer.removeListener('host:serviceFrame', listener);
   },
+  ackServiceFrame: () => ipcRenderer.send('host:serviceFrameAck'),
   onDesktopChanged: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_e, info) => cb(info);

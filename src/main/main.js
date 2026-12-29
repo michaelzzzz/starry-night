@@ -972,43 +972,89 @@ function registerIpc() {
     try { return await require('./service-bridge').getDesktopInfo(0); } catch (_) { return null; }
   });
 
+  let activeSvcPump = null;
+
   handle('host:startServiceCapture', ['host'], async (r, e, opts) => {
     if (process.platform !== 'win32') return { ok: false, err: 'unsupported' };
     const sb = require('./service-bridge');
     const wc = e.sender;
-    let pendingFull = null;
-    let flushScheduled = false;
-    log('[service] 启动系统服务抓屏：', JSON.stringify(opts || {}));
-    const res = await sb.startCapture(opts || {}, (frame) => {
+    if (activeSvcPump) {
+      activeSvcPump.dispose();
+      activeSvcPump = null;
+    }
+    const coalescer = sb.createFrameCoalescer();
+    let inFlight = false;
+    let ackTimer = null;
+    let disposed = false;
+
+    const flush = () => {
+      if (disposed || inFlight || !coalescer.hasPending()) return;
       if (!wc || wc.isDestroyed()) {
+        pump.dispose();
         sb.stopCapture().catch(() => {});
         return;
       }
-      const isFull = !frame.delta || (frame.x === 0 && frame.y === 0 && frame.w === frame.width && frame.h === frame.height);
-      if (!isFull) {
-        // 局部脏矩形增量帧必须按顺序送达，避免画面局部漏绘
-        if (pendingFull) {
-          const pf = pendingFull;
-          pendingFull = null;
-          try { wc.send('host:serviceFrame', pf); } catch (_) { /* ignore */ }
+      const next = coalescer.take();
+      if (!next) return;
+      inFlight = true;
+      clearTimeout(ackTimer);
+      ackTimer = setTimeout(() => {
+        if (!disposed) {
+          inFlight = false;
+          flush();
         }
-        try { wc.send('host:serviceFrame', frame); } catch (_) { /* ignore */ }
+      }, 150);
+      try {
+        wc.send('host:serviceFrame', next);
+      } catch (_) {
+        inFlight = false;
+        clearTimeout(ackTimer);
+      }
+    };
+
+    const onDestroyed = () => pump.dispose();
+    const pump = {
+      wc,
+      onAck() {
+        if (disposed) return;
+        inFlight = false;
+        clearTimeout(ackTimer);
+        ackTimer = null;
+        flush();
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        inFlight = false;
+        clearTimeout(ackTimer);
+        ackTimer = null;
+        coalescer.reset();
+        try { if (wc && !wc.isDestroyed()) wc.removeListener('destroyed', onDestroyed); } catch (_) { /* ignore */ }
+        if (activeSvcPump === pump) activeSvcPump = null;
+      },
+    };
+    activeSvcPump = pump;
+    wc.once('destroyed', onDestroyed);
+
+    log('[service] 启动系统服务抓屏：', JSON.stringify(opts || {}));
+    const res = await sb.startCapture(opts || {}, (frame) => {
+      if (disposed || !wc || wc.isDestroyed()) {
+        pump.dispose();
+        sb.stopCapture().catch(() => {});
         return;
       }
-      // 完整帧走主进程背压丢帧，始终只转发最新一帧，永不堆积 IPC 队列
-      pendingFull = frame;
-      if (flushScheduled) return;
-      flushScheduled = true;
-      setImmediate(() => {
-        flushScheduled = false;
-        const f = pendingFull;
-        pendingFull = null;
-        if (!f || !wc || wc.isDestroyed()) return;
-        try { wc.send('host:serviceFrame', f); } catch (_) { /* ignore */ }
-      });
+      coalescer.push(frame);
+      flush();
     });
+    if (!res || !res.ok) pump.dispose();
     log('[service] 启动系统服务抓屏结果：', JSON.stringify(res));
     return res;
+  });
+
+  on('host:serviceFrameAck', ['host'], (r, e) => {
+    if (activeSvcPump && activeSvcPump.wc === e.sender) {
+      activeSvcPump.onAck();
+    }
   });
 
   handle('host:updateServiceCapture', ['host'], async (r, e, opts) => {
@@ -1018,6 +1064,7 @@ function registerIpc() {
 
   handle('host:stopServiceCapture', ['host'], async () => {
     if (process.platform !== 'win32') return;
+    if (activeSvcPump) activeSvcPump.dispose();
     try { await require('./service-bridge').stopCapture(); } catch (_) { /* ignore */ }
   });
 

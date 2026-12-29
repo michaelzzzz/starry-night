@@ -330,7 +330,10 @@
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       }
     }
-    function present() { gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    function present() {
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.flush();
+    }
     return {
       drawFull: function (w, h, rgba) {
         ensureSize(w, h);
@@ -370,7 +373,46 @@
     var tileH = 0;
     var jpegDecoding = false;
     var pendingJpeg = null;
-    log('服务抓屏画布渲染模式：', glPainter ? 'WebGL GPU 加速' : 'Canvas 2D 回退', cfg.fps + 'fps');
+    var vtrack = null;
+    var refineT1 = null;
+    var refineT2 = null;
+    var initPushTimer = null;
+    var keepaliveTimer = null;
+    var lastFramePushAt = 0;
+
+    function pushCanvasFrame(isRealChange) {
+      if (vtrack && typeof vtrack.requestFrame === 'function') {
+        try { vtrack.requestFrame(); } catch (e) { /* ignore */ }
+      }
+      lastFramePushAt = Date.now();
+      if (isRealChange) {
+        // 画面变化后在 +70ms 与 +180ms 各补推 1 帧，让 VP8 把文字/菜单边缘快速收敛到最低 QP，静止时不空耗 CPU
+        if (refineT1) clearTimeout(refineT1);
+        if (refineT2) clearTimeout(refineT2);
+        refineT1 = setTimeout(function () {
+          refineT1 = null;
+          if (vtrack && typeof vtrack.requestFrame === 'function') {
+            try { vtrack.requestFrame(); } catch (e) { /* ignore */ }
+            lastFramePushAt = Date.now();
+          }
+        }, 70);
+        refineT2 = setTimeout(function () {
+          refineT2 = null;
+          if (vtrack && typeof vtrack.requestFrame === 'function') {
+            try { vtrack.requestFrame(); } catch (e) { /* ignore */ }
+            lastFramePushAt = Date.now();
+          }
+        }, 180);
+      }
+    }
+
+    function ackFrame() {
+      if (typeof ED.ackServiceFrame === 'function') {
+        try { ED.ackServiceFrame(); } catch (e) { /* ignore */ }
+      }
+    }
+
+    log('服务抓屏画布渲染模式：', glPainter ? 'WebGL GPU 加速' : 'Canvas 2D 回退', cfg.fps + 'fps (按需即时推帧)');
 
     function drawJpegFrame(frame) {
       if (jpegDecoding) {
@@ -391,8 +433,10 @@
           ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
         }
         bmp.close();
+        pushCanvasFrame(true);
       }).catch(function () { /* ignore */ }).finally(function () {
         jpegDecoding = false;
+        ackFrame();
         if (pendingJpeg) {
           var next = pendingJpeg;
           pendingJpeg = null;
@@ -402,21 +446,29 @@
     }
 
     var off = ED.onServiceFrame(function (frame) {
-      if (!frame || !frame.width || !frame.height) return;
+      if (!frame || !frame.width || !frame.height) {
+        ackFrame();
+        return;
+      }
       if (frame.jpeg) {
         drawJpegFrame(frame);
         return;
       }
+      var isKeepaliveTiny = !!(frame.delta && frame.w <= 2 && frame.h <= 2);
       if (glPainter) {
         if (frame.delta && frame.rgba && frame.w > 0 && frame.h > 0) {
           var u = frame.rgba instanceof Uint8Array ? frame.rgba : new Uint8Array(frame.rgba);
           glPainter.drawDelta(frame.width, frame.height, frame.x || 0, frame.y || 0, frame.w, frame.h, u);
+          pushCanvasFrame(!isKeepaliveTiny);
+          ackFrame();
           return;
         }
         if (frame.bgra) {
           var uFull = frame.bgra instanceof Uint8Array ? frame.bgra : new Uint8Array(frame.bgra);
           glPainter.drawFull(frame.width, frame.height, uFull);
+          pushCanvasFrame(true);
         }
+        ackFrame();
         return;
       }
       if (canvas.width !== frame.width || canvas.height !== frame.height) {
@@ -435,6 +487,8 @@
         if (dSrc.length === dDst.length) dDst.set(dSrc);
         else dDst.set(dSrc.subarray(0, Math.min(dSrc.length, dDst.length)));
         ctx.putImageData(tileImg, frame.x || 0, frame.y || 0);
+        pushCanvasFrame(!isKeepaliveTiny);
+        ackFrame();
         return;
       }
       if (frame.bgra) {
@@ -443,8 +497,19 @@
         if (src.length === dst.length) dst.set(src);
         else dst.set(src.subarray(0, Math.min(src.length, dst.length)));
         ctx.putImageData(fullImg, 0, 0);
+        pushCanvasFrame(true);
       }
+      ackFrame();
     });
+
+    // 先建立按需推帧流（captureStream(0) + requestFrame()），每一帧脏矩形上传完 0ms 立即编码送出，
+    // 彻底消除隐藏窗口定时轮询延迟与静止时 48fps 空编码 CPU 占用
+    var stream = canvas.captureStream(0);
+    vtrack = stream.getVideoTracks()[0] || null;
+    if (!vtrack || typeof vtrack.requestFrame !== 'function') {
+      stream = canvas.captureStream(cfg.fps);
+      vtrack = stream.getVideoTracks()[0] || null;
+    }
 
     if (typeof ED.wakeDisplay === 'function') {
       try { ED.wakeDisplay(); } catch (e) { /* ignore */ }
@@ -463,9 +528,21 @@
       throw new Error('service-capture-failed: ' + ((res && res.err) || 'unavailable'));
     }
     state.usingServiceCapture = true;
-    var stream = canvas.captureStream(cfg.fps);
+    // 首帧可能在 replaceTrack 完成前已到达，+50ms 补推一次确保控制端立刻出图
+    initPushTimer = setTimeout(function () {
+      initPushTimer = null;
+      pushCanvasFrame(false);
+    }, 50);
+    // 静止时 2fps 轻量保活（避免编码器空闲断流），动起来时完全由 onServiceFrame 即时 requestFrame 驱动
+    keepaliveTimer = setInterval(function () {
+      if (Date.now() - lastFramePushAt >= 500) pushCanvasFrame(false);
+    }, 500);
     state.serviceStop = function () {
       state.usingServiceCapture = false;
+      if (initPushTimer) { clearTimeout(initPushTimer); initPushTimer = null; }
+      if (refineT1) { clearTimeout(refineT1); refineT1 = null; }
+      if (refineT2) { clearTimeout(refineT2); refineT2 = null; }
+      if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
       off();
       try { ED.stopServiceCapture(); } catch (e) { /* ignore */ }
     };
@@ -854,6 +931,8 @@
    * 服务不可用时再提示控制端。
    */
   function checkSlowCapture(r, moves) {
+    // 已处于系统服务按需推帧模式（隐藏画内光标时静止画面仅 2fps 保活），不做慢抓屏误判
+    if (state.usingServiceCapture) return;
     var sc = R.slowCaptureStep(state.slowCap, { cap: r.cap, dt: r.dt, moves: moves });
     state.slowCap = sc.state;
     if (!sc.slow || state.slowCapSent) return;
