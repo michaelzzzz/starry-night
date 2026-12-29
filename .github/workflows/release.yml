@@ -1,9 +1,7 @@
-# 打包发布（CI 只出 Windows 包）
+# 打包发布（Windows + macOS 双平台 CI 自动构建）
 #
-# Mac 包不在 CI 里构建：Developer ID 证书和公证密钥不放进 CI。Mac 包在本机用 Developer ID
-# 签名、hardened runtime、公证并装订后，用 gh release upload --clobber 上传进同一个 Release。
-# 测试改在 ubuntu-latest 上跑（macOS 打包机经常排队很久）；测试里没有 mac 专属调用。
-# 注意：Release 会在 Windows 包上传后直接发布，Mac 包要紧接着补上，否则 Release 里暂时没有 Mac 版。
+# - push 到 main 或手动触发：测试通过后并行构建 Windows（含系统服务 .exe）与 macOS（arm64 + x64 .dmg）并上传 Artifacts
+# - push v* 标签：构建完成后自动创建 GitHub Release 并附带双平台成品安装包
 
 on:
   push:
@@ -30,9 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Mac 包不在这里构建，见文件顶部说明
           - os: windows-latest
-            script: dist:win
+            script: dist:win:service
+          - os: macos-latest
+            script: dist:mac
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,11 +46,15 @@ jobs:
       - name: 编译 starry-night-service.exe
         if: matrix.os == 'windows-latest'
         run: npm run build:win-service
-      - name: 打包
+      - name: 打包 Windows（含系统服务）
+        if: matrix.os == 'windows-latest'
         run: npm run dist:win:service
         env:
           # 未配置签名证书时跳过签名；配置后在仓库 Secrets 里设置 CSC_LINK / CSC_KEY_PASSWORD
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: 打包 macOS（Apple Silicon arm64 + Intel x64 DMG）
+        if: matrix.os == 'macos-latest'
+        run: npm run dist:mac
       - uses: actions/upload-artifact@v4
         with:
           name: starry-night-${{ matrix.os }}
