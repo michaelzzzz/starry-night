@@ -2,6 +2,7 @@
 #
 # - push 到 main 或手动触发：测试通过后并行构建 Windows（含系统服务 .exe）与 macOS（arm64 + x64 .dmg）并上传 Artifacts
 # - push v* 标签：Windows 与 macOS 各自打包完成后独立发布/追加到同一个 GitHub Release，互不阻塞
+# - macOS 优先使用独立队列的 macos-15-intel，若云端构建机分配超时则自动回退到 macos-26
 
 on:
   push:
@@ -52,7 +53,7 @@ jobs:
 
   build-mac:
     needs: test
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +66,29 @@ jobs:
         run: npm run dist:mac
       - uses: actions/upload-artifact@v4
         with:
-          name: starry-night-macos-15
+          name: starry-night-macos-15-intel
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+  build-mac-fallback:
+    needs: [test, build-mac]
+    if: always() && needs.test.result == 'success' && needs.build-mac.result != 'success'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 打包 macOS（回退至 macos-26：arm64 + x64 DMG）
+        run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starry-night-macos-26
           path: |
             dist/*.dmg
             dist/*.zip
@@ -97,8 +120,8 @@ jobs:
           body_path: release-notes.md
 
   release-mac:
-    needs: build-mac
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-mac, build-mac-fallback]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-mac.result == 'success' || needs.build-mac-fallback.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,8 +137,9 @@ jobs:
           echo "更新说明 $(wc -l < release-notes.md) 行"
       - uses: actions/download-artifact@v4
         with:
-          name: starry-night-macos-15
+          pattern: starry-night-macos-*
           path: artifacts
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/**/*
