@@ -57,6 +57,9 @@
     autoResSent: 0,          // 上次告诉控制端的级别
     codecFb: null,           // AV1 编码太慢的计数（codecFallbackStep）
     codecRetry: null,        // AV1 太慢已退回 VP8：什么时候再试 AV1（codecRetryStep）；null = 没退回
+    swH264Fb: null,          // OpenH264 软件编码卡顿计数（swH264FallbackStep）
+    swH264Blocked: false,    // 当前会话已确认对方是慢速 OpenH264 软编，自动避让至 VP8
+    encInfoSent: '',         // 上次发给控制端的编码器信息签名（避免重复发）
     connectedAt: 0,          // 第一次 connected 的时间（连上后 AUTO_RES.RAMP_MS 内带宽在爬坡，不因帧率低降分辨率）
     firstCap: false,         // 默认硬件 H.264 优先，首帧直接满速出图，不再人为压低前 1 秒码率
     resRequested: false,     // 懒加载对方系统分辨率：控制端展开菜单请求时再调用系统枚举，避免连上瞬间拉起 PowerShell
@@ -260,8 +263,94 @@
     } else {
       maxW = q.maxWidth || 0;
     }
-    var fps = Math.min(30, q.maxFramerate || 30);
+    var fps = Math.min(60, q.maxFramerate || 60);
     return { maxW: maxW, fps: fps };
+  }
+
+  /** 创建 WebGL GPU 纹理绘制器：用 gl.texSubImage2D 直接向 GPU 上传 PPDR 脏矩形（<0.3ms），彻底替代 CPU putImageData */
+  function createWebglFramePainter(canvas) {
+    var gl = null;
+    try {
+      gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' }) ||
+        canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    } catch (e) { gl = null; }
+    if (!gl) return null;
+    var vsSrc = 'attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }';
+    var fsSrc = 'precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0); }';
+    function compile(type, src) {
+      var sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl.deleteShader(sh); return null; }
+      return sh;
+    }
+    var vs = compile(gl.VERTEX_SHADER, vsSrc);
+    var fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    var prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    gl.useProgram(prog);
+    // 顶点与 UV：NDC (-1,+1) 顶左 → UV (0,0)（对应 PPDR 行 0），无需翻转 Y
+    var verts = new Float32Array([
+      -1,  1, 0, 0,
+       1,  1, 1, 0,
+      -1, -1, 0, 1,
+       1, -1, 1, 1
+    ]);
+    var vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    var aPos = gl.getAttribLocation(prog, 'aPos');
+    var aUv = gl.getAttribLocation(prog, 'aUv');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
+    var tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    var texW = 0, texH = 0;
+
+    function ensureSize(w, h) {
+      if (canvas.width !== w || canvas.height !== h || texW !== w || texH !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        texW = w;
+        texH = h;
+        gl.viewport(0, 0, w, h);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+    }
+    function present() { gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    return {
+      drawFull: function (w, h, rgba) {
+        ensureSize(w, h);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        present();
+      },
+      drawDelta: function (w, h, x, y, rw, rh, rgba) {
+        ensureSize(w, h);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        present();
+      },
+      drawBitmap: function (w, h, bmp) {
+        ensureSize(w, h);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+        present();
+      }
+    };
   }
 
   async function startServiceStream(display) {
@@ -273,13 +362,15 @@
     var canvas = document.createElement('canvas');
     canvas.width = initW;
     canvas.height = initH;
-    var ctx = canvas.getContext('2d', { alpha: false });
-    var fullImg = ctx.createImageData(canvas.width, canvas.height);
+    var glPainter = createWebglFramePainter(canvas);
+    var ctx = glPainter ? null : canvas.getContext('2d', { alpha: false });
+    var fullImg = ctx ? ctx.createImageData(canvas.width, canvas.height) : null;
     var tileImg = null;
     var tileW = 0;
     var tileH = 0;
     var jpegDecoding = false;
     var pendingJpeg = null;
+    log('服务抓屏画布渲染模式：', glPainter ? 'WebGL GPU 加速' : 'Canvas 2D 回退', cfg.fps + 'fps');
 
     function drawJpegFrame(frame) {
       if (jpegDecoding) {
@@ -289,12 +380,16 @@
       jpegDecoding = true;
       var blob = new Blob([frame.jpeg], { type: 'image/jpeg' });
       createImageBitmap(blob).then(function (bmp) {
-        if (canvas.width !== frame.width || canvas.height !== frame.height) {
-          canvas.width = frame.width;
-          canvas.height = frame.height;
-          fullImg = ctx.createImageData(frame.width, frame.height);
+        if (glPainter) {
+          glPainter.drawBitmap(frame.width, frame.height, bmp);
+        } else {
+          if (canvas.width !== frame.width || canvas.height !== frame.height) {
+            canvas.width = frame.width;
+            canvas.height = frame.height;
+            fullImg = ctx.createImageData(frame.width, frame.height);
+          }
+          ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
         }
-        ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
         bmp.close();
       }).catch(function () { /* ignore */ }).finally(function () {
         jpegDecoding = false;
@@ -312,13 +407,24 @@
         drawJpegFrame(frame);
         return;
       }
+      if (glPainter) {
+        if (frame.delta && frame.rgba && frame.w > 0 && frame.h > 0) {
+          var u = frame.rgba instanceof Uint8Array ? frame.rgba : new Uint8Array(frame.rgba);
+          glPainter.drawDelta(frame.width, frame.height, frame.x || 0, frame.y || 0, frame.w, frame.h, u);
+          return;
+        }
+        if (frame.bgra) {
+          var uFull = frame.bgra instanceof Uint8Array ? frame.bgra : new Uint8Array(frame.bgra);
+          glPainter.drawFull(frame.width, frame.height, uFull);
+        }
+        return;
+      }
       if (canvas.width !== frame.width || canvas.height !== frame.height) {
         canvas.width = frame.width;
         canvas.height = frame.height;
         fullImg = ctx.createImageData(frame.width, frame.height);
       }
       if (frame.delta && frame.rgba && frame.w > 0 && frame.h > 0) {
-        // PPDR 脏矩形增量帧：只重绘变化区域，管道与 IPC 开销降低数十至数百倍
         if (!tileImg || tileW !== frame.w || tileH !== frame.h) {
           tileImg = ctx.createImageData(frame.w, frame.h);
           tileW = frame.w;
@@ -464,6 +570,10 @@
         p2.encodings[0].maxBitrate = enc.maxBitrate;
         p2.encodings[0].maxFramerate = enc.maxFramerate;
         p2.encodings[0].scaleResolutionDownBy = enc.scaleResolutionDownBy;
+        if (i === 0) {
+          p2.encodings[0].priority = 'high';
+          p2.encodings[0].networkPriority = 'high';
+        }
         if (codec) p2.encodings[0].codec = codec; // 换编码器（useCodec）和画质参数一起设，只出一个关键帧
         if (prefs[i]) p2.degradationPreference = prefs[i];
         await sender.setParameters(p2);
@@ -614,6 +724,16 @@
       var cur = R.pickVideoStats(await pc.getStats(), 'outbound');
       var prev = state.perfPrev;
       state.perfPrev = cur;
+      // 实时把当前真实编码器（GPU 硬编 / CPU 软编）同步给控制端监控面板，便于直观排查
+      if (cur.frames > 0 && cur.codec) {
+        var encSig = cur.codec + '|' + (cur.impl || '');
+        if (encSig !== state.encInfoSent) {
+          state.encInfoSent = encSig;
+          var hw = R.isHardwareImpl(cur.impl);
+          log('编码器生效', R.codecName(cur.codec), cur.impl || '默认', hw ? '(GPU硬编)' : '(软编)');
+          R.sendJson(state.ctrl, { t: 'enc-info', codec: R.codecName(cur.codec), impl: cur.impl || '', hw: hw });
+        }
+      }
       // 收到的移动和指针真正动了的次数取小（注入失败、指针没动时画面不变，不能据此判断抓屏慢）
       var moves = R.slowCaptureMoves(state.moveCount - state.movePrev, state.cursorCount - state.cursorPrevSlow);
       state.movePrev = state.moveCount;
@@ -665,11 +785,27 @@
           }
         }
         var want = tier;
-        if (tier === av1 && (state.codecRetry || state.codecWarm)) want = String(R.VIDEO_CODEC_FALLBACK).toLowerCase();
+        if (state.codecMode === 'auto' && state.swH264Blocked) want = String(R.VIDEO_CODEC_FALLBACK).toLowerCase();
+        else if (tier === av1 && (state.codecRetry || state.codecWarm)) want = String(R.VIDEO_CODEC_FALLBACK).toLowerCase();
         // 目标编码器已协商且与当前不同才切；若对端没协商目标编码器（如 H.264 不可用）则保留当前编码器
         if (cur0 !== want && negotiatedCodec(want)) {
           await useCodec(want, retried ? '再试 AV1' : warmed ? warmed + '，换 AV1' : '编码偏好 ' + state.codecMode);
           return;
+        }
+        // 智能模式下若检测到显卡未启用 H.264 硬编且落入了卡顿的 OpenH264 软编，自动切到更顺滑的 VP8
+        if (state.codecMode === 'auto' && !state.swH264Blocked && cur0 === 'video/h264') {
+          var swf = R.swH264FallbackStep(state.swH264Fb, {
+            codec: cur.codec, impl: cur.impl, cap: r.cap, enc: r.enc, encMs: r.encMs, bweDrop: bweDrop
+          });
+          state.swH264Fb = swf.state;
+          if (swf.fallback && negotiatedCodec(R.VIDEO_CODEC_FALLBACK)) {
+            state.swH264Blocked = true;
+            state.swH264Fb = null;
+            log('检测到 OpenH264 软编偏慢（' + Math.round(r.encMs || 0) + 'ms/帧, ' + r.enc.toFixed(1) + 'fps），自动避让切换至 VP8');
+            await useCodec(R.VIDEO_CODEC_FALLBACK, 'OpenH264 软编较慢，切换高速 VP8');
+            toast('对方未启用 H.264 硬编（OpenH264 软编较慢），已自动切换至高速 VP8 引擎');
+            return;
+          }
         }
         if (cur0 === av1) {
           if (!state.av1Since) state.av1Since = Date.now();
@@ -1165,6 +1301,8 @@
           state.codecMode = msg.mode;
           state.codecRetry = null;
           state.codecWarm = null;
+          state.swH264Fb = null;
+          state.swH264Blocked = false;
           state.codecNoSwitch = false;
           var targetMime = R.tierCodec(state.quality, state.codecMode);
           useCodec(targetMime, '控制端切换编码 ' + msg.mode).catch(function () {});

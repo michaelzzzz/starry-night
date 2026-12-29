@@ -63,9 +63,10 @@
   /** 编码太慢（CPU 不够）时退回的编码器 */
   var VIDEO_CODEC_FALLBACK = 'video/vp8';
   /**
-   * 统一按屏幕内容编码（detail）+ 帧率和分辨率都不让 WebRTC 擅自降，避免画面发糊。
+   * 采用 motion（kRealtimeVideo）以解锁 Windows GPU 硬件 H.264 60fps 编码并解除 kScreen（detail）静态屏 1.2Mbps 限流与 5fps 分层丢帧；
+   * 同时保持 maintain-framerate-and-resolution 禁止 WebRTC 擅自降分辨率，兼得 60fps 丝滑流畅与原生锐利文字。
    */
-  var CONTENT_HINT = 'detail';
+  var CONTENT_HINT = 'motion';
   var DEGRADATION_PREFERENCES = ['maintain-framerate-and-resolution', 'maintain-resolution'];
   /** 我们降到最后一级仍跟不上时交还 WebRTC：保帧率、由它再降分辨率（autoResStep 'handoff'） */
   var HANDOFF_PREFERENCES = ['maintain-framerate', 'balanced'];
@@ -89,8 +90,19 @@
 
   function mimeOf(c) { return String((c && c.mimeType) || '').toLowerCase(); }
 
+  function h264ProfileRank(c) {
+    var f = String((c && c.sdpFmtpLine) || '').toLowerCase();
+    var p1 = f.indexOf('packetization-mode=1') >= 0 ? 0 : 10;
+    if (/profile-level-id=42e0/.test(f)) return p1 + 1; // Constrained Baseline（NVENC/QSV/AMF/VideoToolbox 硬件全平台通用首选）
+    if (/profile-level-id=6400/.test(f)) return p1 + 2; // High（硬件高质量）
+    if (/profile-level-id=4d00/.test(f)) return p1 + 3; // Main
+    if (/profile-level-id=4200/.test(f)) return p1 + 4; // Baseline
+    return p1 + 5;
+  }
+
   /**
    * 按 prefer 排序编码器列表（RTCRtpSender.getCapabilities('video').codecs）：prefer 里的按其顺序排最前，
+   * H.264 内部优先 GPU 硬件通用的 packetization-mode=1 + 42e0/6400/4d00 profile；
    * 其余（含 rtx / red / ulpfec 等辅助项）保持原顺序跟在后面。不改原数组。
    */
   function orderCodecs(codecs, prefer) {
@@ -98,7 +110,17 @@
     prefer = (prefer || VIDEO_CODEC_PREFERENCE).map(function (m) { return String(m).toLowerCase(); });
     var head = [];
     prefer.forEach(function (m) {
-      codecs.forEach(function (c) { if (mimeOf(c) === m) head.push(c); });
+      var group = [];
+      codecs.forEach(function (c, idx) {
+        if (mimeOf(c) === m) group.push({ c: c, idx: idx });
+      });
+      if (m === 'video/h264' && group.length > 1) {
+        group.sort(function (a, b) {
+          var d = h264ProfileRank(a.c) - h264ProfileRank(b.c);
+          return d !== 0 ? d : a.idx - b.idx;
+        });
+      }
+      group.forEach(function (x) { head.push(x.c); });
     });
     return head.concat(codecs.filter(function (c) { return prefer.indexOf(mimeOf(c)) < 0; }));
   }
@@ -112,8 +134,8 @@
   //    估计跟着掉到 40–150 Kbps；一开始拖窗口，编码器只能在这么低的码率下成串丢帧（VP8 静止时每秒 150 Kbps，估计还在 500K 左右）。
   // 被控端在 setRemoteDescription 前把起点 / 下限写进 answer 里视频编码器的 fmtp（x-google-start-bitrate / x-google-min-bitrate，
   // Chromium 发送端按它设带宽估计的起点和下限；对方不会看到，指纹不受影响）。
-  // 提高初始带宽估计起点（3.5 Mbps）与下限（600 Kbps），确保连上即清晰、不经历数秒糊帧爬坡
-  var SEND_BWE = { START_KBPS: 3500, MIN_KBPS: 600 };
+  // 提高初始带宽估计起点（6 Mbps）与下限（800 Kbps），确保 1080p60 连上即满帧清晰、不经历慢速爬坡
+  var SEND_BWE = { START_KBPS: 6000, MIN_KBPS: 800 };
   var BWE_CODECS = /^(VP8|VP9|AV1|H264|H265)$/i;
   /**
    * 首帧前编码器码率上限提高到 1.5 Mbps：在宽带/局域网下首帧既能瞬时到达又清晰可读。
@@ -174,6 +196,39 @@
   function codecName(mime) {
     var m = /^video\/(.+)$/i.exec(String(mime || ''));
     return m ? m[1].toUpperCase() : '';
+  }
+
+  /** 判断 encoderImplementation / decoderImplementation 是否为 GPU 硬件加速实现 */
+  function isHardwareImpl(impl) {
+    var s = String(impl || '');
+    if (!s) return false;
+    if (/openh264|libvpx|libaom|ffmpeg|software/i.test(s) && !/externalencoder|mediafoundation|videotoolbox|nvenc|qsv|amf|vaapi|d3d11|dxva/i.test(s)) {
+      return false;
+    }
+    return /externalencoder|mediafoundation|videotoolbox|nvenc|qsv|amf|vaapi|d3d11|dxva|hardware/i.test(s);
+  }
+
+  /** 判断当前是否落入了单线程 CPU 软编 OpenH264 */
+  function isSoftwareH264(codec, impl) {
+    if (String(codec || '').toLowerCase() !== 'video/h264') return false;
+    var s = String(impl || '');
+    if (!s || isHardwareImpl(s)) return false;
+    return /openh264/i.test(s);
+  }
+
+  // OpenH264 软编自动避让：若被控端显卡未开启 H.264 硬编且软编耗时偏高/掉帧，2 秒内自动切到更快的 VP8 引擎
+  var SW_H264_FALLBACK = { MAX_ENC_MS: 16, BUSY_MS: 550, AFTER: 2, MIN_CAP: 15 };
+
+  function swH264FallbackStep(state, sample) {
+    var s = state || { slow: 0 };
+    if (!sample || sample.bweDrop || !isSoftwareH264(sample.codec, sample.impl)) return { state: { slow: 0 }, fallback: false };
+    if (!(sample.cap >= SW_H264_FALLBACK.MIN_CAP)) return { state: { slow: 0 }, fallback: false };
+    if (!(sample.enc > 0) || !(sample.encMs > 0)) return { state: s, fallback: false };
+    var sluggish = sample.encMs >= SW_H264_FALLBACK.MAX_ENC_MS ||
+      sample.encMs * sample.enc >= SW_H264_FALLBACK.BUSY_MS ||
+      sample.enc < sample.cap * 0.8;
+    var slow = sluggish ? s.slow + 1 : 0;
+    return { state: { slow: slow }, fallback: slow >= SW_H264_FALLBACK.AFTER };
   }
 
   /**
@@ -1819,6 +1874,10 @@
     tierCodec: tierCodec,
     codecOrderFor: codecOrderFor,
     codecName: codecName,
+    isHardwareImpl: isHardwareImpl,
+    isSoftwareH264: isSoftwareH264,
+    SW_H264_FALLBACK: SW_H264_FALLBACK,
+    swH264FallbackStep: swH264FallbackStep,
     qpHigh: qpHigh,
     AUTO_RES: AUTO_RES,
     createAutoResState: createAutoResState,

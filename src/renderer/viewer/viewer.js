@@ -70,6 +70,7 @@
     quality: 'balanced',
     codecMode: 'auto',
     captureMode: 'auto',
+    hostEnc: null,           // 被控端实时编码器信息 {codec, impl, hw}
     desktopState: { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false },
     scale: 'fit',
     clipSync: true,
@@ -264,6 +265,7 @@
     st.rafId = 0;
     if (st.moveTimer) { clearTimeout(st.moveTimer); st.moveTimer = 0; }
     st.desktopState = { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false };
+    st.hostEnc = null;
     renderDesktopState();
     failPendingTransfers('连接已断开');
     var warm = st.warmPc;
@@ -516,8 +518,9 @@
     st.earlyIce = [];
 
     pc.ontrack = function (e) {
-      try { e.receiver.jitterBufferTarget = 0; } catch (err) { /* 旧版本 */ }
-      try { e.receiver.playoutDelayHint = 0; } catch (err) { /* ignore */ }
+      // 约 1 帧（16ms @60fps）平滑抖动缓冲：既保持超低延迟，又能吸收 Wi-Fi 20ms 级微抖动避免 60fps 抽搐顿挫
+      try { e.receiver.jitterBufferTarget = 16; } catch (err) { /* 旧版本 */ }
+      try { e.receiver.playoutDelayHint = 0.016; } catch (err) { /* ignore */ }
       var stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
       gate.run(function () {
         if (st.pc !== pc) return;
@@ -681,6 +684,14 @@
         case 'cur': onRemoteCursor(msg); break;
         case 'cur-caps': onCursorCaps(msg); break;
         case 'desktop-state': onDesktopState(msg); break;
+        case 'enc-info':
+          st.hostEnc = {
+            codec: typeof msg.codec === 'string' ? msg.codec : '',
+            impl: typeof msg.impl === 'string' ? msg.impl : '',
+            hw: !!msg.hw
+          };
+          vlog('对方编码器', st.hostEnc.codec, st.hostEnc.impl || '默认', st.hostEnc.hw ? '(GPU硬编)' : '(软编)');
+          break;
         case 'res-list': onResList(msg); break;
         case 'res-result': onResResult(msg); break;
         case 'ping': sendCtrl({ t: 'pong', ts: msg.ts }); break;
@@ -1081,7 +1092,16 @@
     if ($('sp-fps')) $('sp-fps').textContent = fpsText;
     if ($('sp-bitrate')) $('sp-bitrate').textContent = brText;
     if ($('sp-res')) $('sp-res').textContent = resText;
-    if ($('sp-codec')) $('sp-codec').textContent = s.codec ? (s.codec + (s.impl ? ' · ' + s.impl.split(' ')[0] : '')) : '--';
+    if ($('sp-codec')) {
+      var enc = st.hostEnc;
+      var codecStr = s.codec || (enc && enc.codec) || '--';
+      if (enc && enc.impl) {
+        codecStr = (enc.codec || codecStr) + ' · ' + (enc.hw ? 'GPU硬编' : '软编') + ' (' + enc.impl.split(' ')[0] + ')';
+      } else if (s.impl) {
+        codecStr += ' · ' + s.impl.split(' ')[0];
+      }
+      $('sp-codec').textContent = codecStr;
+    }
     if ($('sp-decode')) $('sp-decode').textContent = s.decodeMs != null ? s.decodeMs + ' ms' : '--';
     if ($('sp-loss')) {
       var lStr = s.lossRate != null ? (s.lossRate * 100).toFixed(1) + '%' : '0.0%';

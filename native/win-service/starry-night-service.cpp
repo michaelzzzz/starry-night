@@ -26,6 +26,7 @@
 #endif
 
 #include <windows.h>
+#include <mmsystem.h>
 #include <wtsapi32.h>
 #include <sddl.h>
 #include <d3d11.h>
@@ -751,7 +752,7 @@ public:
         if (!ready_ || !dupl_) return -1;
         DXGI_OUTDUPL_FRAME_INFO info = {};
         IDXGIResource* res = nullptr;
-        HRESULT hr = dupl_->AcquireNextFrame(16, &info, &res);
+        HRESULT hr = dupl_->AcquireNextFrame(8, &info, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) return 0;
         if (FAILED(hr) || !res) {
             Release();
@@ -806,27 +807,23 @@ public:
         const uint8_t* srcBase = static_cast<const uint8_t*>(mapped.pData);
         if (outW == srcW_ && outH == srcH_) {
             for (int y = 0; y < outH; y++) {
-                const uint8_t* sRow = srcBase + (size_t)y * mapped.RowPitch;
-                uint8_t* dRow = outRgba.data() + (size_t)y * outW * 4;
+                const uint32_t* sRow = reinterpret_cast<const uint32_t*>(srcBase + (size_t)y * mapped.RowPitch);
+                uint32_t* dRow = reinterpret_cast<uint32_t*>(outRgba.data() + (size_t)y * outW * 4);
                 for (int x = 0; x < outW; x++) {
-                    dRow[x * 4 + 0] = sRow[x * 4 + 2];
-                    dRow[x * 4 + 1] = sRow[x * 4 + 1];
-                    dRow[x * 4 + 2] = sRow[x * 4 + 0];
-                    dRow[x * 4 + 3] = 255;
+                    uint32_t px = sRow[x];
+                    dRow[x] = ((px & 0x00FF0000u) >> 16) | (px & 0x0000FF00u) | ((px & 0x000000FFu) << 16) | 0xFF000000u;
                 }
             }
         } else {
-            // 双线性/快速最近邻缩放（桌面文字保持清晰边缘）
+            // 快速缩放 + 32-bit 批量通道交换（桌面文字保持清晰边缘）
             for (int y = 0; y < outH; y++) {
                 int sy = (int)((int64_t)y * srcH_ / outH);
-                const uint8_t* sRow = srcBase + (size_t)sy * mapped.RowPitch;
-                uint8_t* dRow = outRgba.data() + (size_t)y * outW * 4;
+                const uint32_t* sRow = reinterpret_cast<const uint32_t*>(srcBase + (size_t)sy * mapped.RowPitch);
+                uint32_t* dRow = reinterpret_cast<uint32_t*>(outRgba.data() + (size_t)y * outW * 4);
                 for (int x = 0; x < outW; x++) {
                     int sx = (int)((int64_t)x * srcW_ / outW);
-                    dRow[x * 4 + 0] = sRow[sx * 4 + 2];
-                    dRow[x * 4 + 1] = sRow[sx * 4 + 1];
-                    dRow[x * 4 + 2] = sRow[sx * 4 + 0];
-                    dRow[x * 4 + 3] = 255;
+                    uint32_t px = sRow[sx];
+                    dRow[x] = ((px & 0x00FF0000u) >> 16) | (px & 0x0000FF00u) | ((px & 0x000000FFu) << 16) | 0xFF000000u;
                 }
             }
         }
@@ -928,13 +925,12 @@ public:
 
         size_t payloadLen = (size_t)outW * outH * 4;
         outRgba.resize(payloadLen);
-        const uint8_t* raw = static_cast<const uint8_t*>(bits_);
-        uint8_t* dst = outRgba.data();
-        for (size_t i = 0; i < payloadLen; i += 4) {
-            dst[i + 0] = raw[i + 2];
-            dst[i + 1] = raw[i + 1];
-            dst[i + 2] = raw[i + 0];
-            dst[i + 3] = 255;
+        const uint32_t* raw = static_cast<const uint32_t*>(bits_);
+        uint32_t* dst = reinterpret_cast<uint32_t*>(outRgba.data());
+        size_t count = (size_t)outW * outH;
+        for (size_t i = 0; i < count; i++) {
+            uint32_t px = raw[i];
+            dst[i] = ((px & 0x00FF0000u) >> 16) | (px & 0x0000FF00u) | ((px & 0x000000FFu) << 16) | 0xFF000000u;
         }
         return true;
     }
@@ -959,6 +955,10 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
     }
 
     bool secureDesk = IsSecureDesktopName(targetDesk);
+    // 启用 1ms 高精度系统定时器，消除 Windows 默认 15.6ms Sleep 粒度把 60fps 拖成 32fps 的问题
+    timeBeginPeriod(1);
+    LARGE_INTEGER qpcFreq = {};
+    QueryPerformanceFrequency(&qpcFreq);
     DxgiCapturer dxgi;
     GdiCapturer gdi;
     std::vector<uint8_t> curRgba;
@@ -981,8 +981,10 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
         int capH = g_cap.h.load();
         int maxW = g_cap.maxW.load();
         int fps = std::max(5, std::min(60, g_cap.fps.load()));
-        DWORD frameMs = (DWORD)(1000 / fps);
+        double frameMs = 1000.0 / fps;
         DWORD t0 = GetTickCount();
+        LARGE_INTEGER qpcStart = {};
+        QueryPerformanceCounter(&qpcStart);
 
         if (capW <= 0) capW = GetSystemMetrics(SM_CXSCREEN);
         if (capH <= 0) capH = GetSystemMetrics(SM_CYSCREEN);
@@ -1032,10 +1034,18 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
             SendDeltaFrame(curRgba.data(), outW, outH, prevRgba, prevW, prevH, lastPipeGen, lastSendTick);
         }
 
-        DWORD elapsed = GetTickCount() - t0;
-        if (elapsed < frameMs) Sleep(frameMs - elapsed);
+        LARGE_INTEGER qpcEnd = {};
+        QueryPerformanceCounter(&qpcEnd);
+        double elapsedMs = qpcFreq.QuadPart > 0
+            ? (double)(qpcEnd.QuadPart - qpcStart.QuadPart) * 1000.0 / (double)qpcFreq.QuadPart
+            : (double)(GetTickCount() - t0);
+        if (elapsedMs < frameMs) {
+            DWORD waitMs = (DWORD)(frameMs - elapsedMs);
+            if (waitMs > 0) Sleep(waitMs);
+        }
     }
 
+    timeEndPeriod(1);
     dxgi.Release();
     gdi.Release();
     if (hDesk) CloseDesktop(hDesk);

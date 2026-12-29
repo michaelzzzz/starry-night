@@ -24,7 +24,7 @@
     "dist:mac": "npm run -s notices && electron-builder --mac --publish never && node scripts/verify-mac-sign.js",
     "dist:win": "npm run -s notices && electron-builder --win --x64 --publish never",
     "dist:win:service": "npm run -s notices && electron-builder --win --x64 --publish never -c.nsis.perMachine=true",
-    "build:win-service": "cl /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /MT native\\win-service\\starry-night-service.cpp user32.lib gdi32.lib advapi32.lib wtsapi32.lib d3d11.lib dxgi.lib /Fe:native\\win-service\\starry-night-service.exe",
+    "build:win-service": "cl /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /MT native\\win-service\\starry-night-service.cpp user32.lib gdi32.lib advapi32.lib wtsapi32.lib d3d11.lib dxgi.lib winmm.lib /Fe:native\\win-service\\starry-night-service.exe",
     "dist": "npm run -s notices && electron-builder --mac --win",
     "dist:win:zip": "npm run -s notices && electron-builder --win zip --x64",
     "verify:mac-sign": "node scripts/verify-mac-sign.js",

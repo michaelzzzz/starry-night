@@ -130,10 +130,34 @@ test('各档优先编码器与画质档位：默认优先硬件 H.264，支持�
   assert.deepEqual(R.orderCodecs(caps, R.codecOrderFor('smooth', 'vp8')).map((c) => c.mimeType), ['video/VP8', 'video/H264', 'video/AV1']);
 });
 
-test('三档都按屏幕内容编码，帧率和分辨率都不让 WebRTC 自己降', () => {
-  assert.equal(R.CONTENT_HINT, 'detail');
+test('视频内容提示为 motion（解锁 GPU 硬件 H.264 60fps 并解除 kScreen 1.2Mbps 限流），同时禁止 WebRTC 擅自降分辨率', () => {
+  assert.equal(R.CONTENT_HINT, 'motion');
   assert.equal(R.DEGRADATION_PREFERENCES[0], 'maintain-framerate-and-resolution');
   assert.equal(R.HANDOFF_PREFERENCES[0], 'maintain-framerate');
+});
+
+test('H.264 编码器内部优先硬件通用 Profile（packetization-mode=1 + 42e0/6400/4d00）且识别 OpenH264 软编自动避让', () => {
+  const h264Caps = [
+    { mimeType: 'video/H264', sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f' },
+    { mimeType: 'video/VP8' },
+  ];
+  const sorted = R.orderCodecs(h264Caps);
+  assert.match(sorted[0].sdpFmtpLine, /42e01f/);
+  assert.equal(R.isHardwareImpl('ExternalEncoder'), true);
+  assert.equal(R.isHardwareImpl('MediaFoundationVideoEncodeAccelerator'), true);
+  assert.equal(R.isHardwareImpl('OpenH264'), false);
+  assert.equal(R.isSoftwareH264('video/H264', 'OpenH264'), true);
+  assert.equal(R.isSoftwareH264('video/H264', 'ExternalEncoder'), false);
+  let s = null;
+  const swSlow = { codec: 'video/H264', impl: 'OpenH264', cap: 35, enc: 22, encMs: 22 };
+  let r = R.swH264FallbackStep(s, swSlow); s = r.state;
+  assert.equal(r.fallback, false);
+  r = R.swH264FallbackStep(s, swSlow);
+  assert.equal(r.fallback, true);
+  // GPU 硬件 H.264 不触发软编退回
+  assert.equal(R.swH264FallbackStep(null, { ...swSlow, impl: 'ExternalEncoder' }).fallback, false);
 });
 
 test('QP 是否到顶：按编码器的范围判断', () => {

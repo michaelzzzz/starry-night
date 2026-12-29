@@ -36,6 +36,11 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
+// 解锁 Windows/macOS GPU 硬件 H.264/HEVC 编解码（避免部分核显/老驱动被 Chromium 黑名单挡掉后悄悄回退到 CPU 软编 OpenH264）
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('enable-features', 'MediaFoundationH264CbpEncoding,MediaFoundationClearPlayback,PlatformHEVCEncoderSupport');
+}
 // 远程控制要「跟手」，宁可弱网时偶尔卡一下，也不要一直多等（见 docs/field-notes.md「画面与延迟」）：
 // - 接收端：WebRTC 抖动缓冲在接连有帧靠重传补齐后，会把约一个 RTT（最多 200ms）加进缓冲，60 秒没重传才撤掉，
 //   实测鼠标到画面的延迟因此多出一个 RTT。nack_limit 设得够大（计数最多到 3），这一项就不再生效。
@@ -48,7 +53,8 @@ app.commandLine.appendSwitch('enable-gpu-rasterization');
 //   丢包只能等 NACK 重传（多一个 RTT），win188↔gwin 快速滚动每 20s 累计卡顿 2.6s（中位）。开 FlexFEC 后 0.6s、拖窗口 3.6→1.9s，
 //   帧率中位不变；FEC 码率由 WebRTC 按丢包率自动定，不丢包时几乎为 0。对方旧版本不协商 FlexFEC 时照旧只用 NACK。
 // 命令行已经带了 --force-fieldtrials 时（测试对比用）不覆盖。
-const FIELD_TRIALS = 'WebRTC-JitterEstimatorConfig/nack_limit:1000/WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/' +
+// - 发送端：RTP 带 playout-delay 扩展 min=0,max=30（允许接收端用约 1 帧=16ms 平滑缓冲吸收 Wi-Fi 抖动，避免 0ms 硬播导致 60fps 一顿一顿，又绝不膨胀到 200ms+）。
+const FIELD_TRIALS = 'WebRTC-JitterEstimatorConfig/nack_limit:1000/WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:30/' +
   'WebRTC-Bwe-LossBasedBweV2/Enabled:false/WebRTC-BweLossExperiment/Enabled-0.02,0.30,0/' +
   'WebRTC-FlexFEC-03/Enabled/WebRTC-FlexFEC-03-Advertised/Enabled/';
 if (!app.commandLine.hasSwitch('force-fieldtrials')) {
