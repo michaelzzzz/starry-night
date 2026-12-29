@@ -22,10 +22,10 @@
   // 对方画面里本来就带指针时，只在对方指针自己动的时候（及之后这么久）另画一个，静止时画面里那个就够了；
   // 否则刚连上（本地鼠标还没动）或对方程序把指针挪走后，会在画面里的 I 形等指针上再叠一个箭头，看起来两个指针
   var REMOTE_CUR_LINGER_MS = 1500;
-  // 鼠标移动走「input」通道（不排序、不重传）；停下 50ms 后经 ctrl 补发最终位置，确保跟手精准
-  var MOVE_SETTLE_MS = 50;
-  // 鼠标移动高刷节流间隔（8ms ≈ 125Hz），取代 16.6ms 的 rAF 延迟，显著降低操作跟手延迟
-  var MOVE_THROTTLE_MS = 8;
+  // 鼠标移动走「input」通道（不排序、不重传）；停下 35ms 后经 ctrl 补发最终位置，确保跟手精准
+  var MOVE_SETTLE_MS = 35;
+  // 鼠标移动超高刷节流间隔（4ms ≈ 250Hz），进一步降低拖窗口/框选与高刷屏操作延迟
+  var MOVE_THROTTLE_MS = 4;
   // ctrl 通道打开后这么久还没收到 res-list：对方是不支持分辨率功能的旧版本
   var RES_OLD_MS = 4000;
   var RES_BUSY_MS = 20000;       // 修改分辨率迟迟没有结果时解除「修改中」
@@ -56,6 +56,8 @@
     verifying: false,
     autoAuth: false,         // 主进程正在用保存的密码自动认证（不弹验证框）
     pc: null,
+    videoReceiver: null,     // 视频 RTCRtpReceiver 引用，供动态自适应抖动缓冲（6-24ms）实时调节
+    jitterTargetMs: R.JITTER_BUF.INIT_MS,
     warmPc: null,            // 会话建立前预热的 RTCPeerConnection，消除 Chromium 首次创建 1.5~1.9s 冷启动延迟
     iceQueue: null,
     earlyIce: [],
@@ -99,6 +101,7 @@
     curCount: 0,             // 收到的光标更新数（视频日志用）
     cursorMode: R.CURSOR_MODE_DEFAULT, // remote：只看画面里对方的指针（隐藏本机指针）| local：显示本机指针（形状跟随对方）
     curInFrame: true,        // 对方画面里是否带指针（被控端 cur-caps 告知；旧版被控端不发，真实抓屏都带）
+    curNoDouble: false,      // 被控端处于服务采集模式，切本机指针时已自动隐藏画内光标（无重影）
     remoteShape: null,       // 对方当前指针形状（'arrow' / 'text' / 'hand' / …，被控端支持时才有）
     pointerOnPicture: true,  // 本机鼠标是否在画面内容上（object-fit 留出的黑边、原始大小时窗口外的部分不算）
     vlog: null,
@@ -266,6 +269,9 @@
     if (st.moveTimer) { clearTimeout(st.moveTimer); st.moveTimer = 0; }
     st.desktopState = { locked: false, desktop: '', mode: 'desktop', serviceOnline: false, sas: false };
     st.hostEnc = null;
+    st.videoReceiver = null;
+    st.jitterTargetMs = R.JITTER_BUF.INIT_MS;
+    st.curNoDouble = false;
     renderDesktopState();
     failPendingTransfers('连接已断开');
     var warm = st.warmPc;
@@ -517,10 +523,18 @@
     st.earlyIce.forEach(function (c) { st.iceQueue.add(c); });
     st.earlyIce = [];
 
+    function applyJitterTarget(ms) {
+      st.jitterTargetMs = ms;
+      var rx = st.videoReceiver;
+      if (!rx) return;
+      try { rx.jitterBufferTarget = ms; } catch (err) { /* 旧版本 */ }
+      try { rx.playoutDelayHint = ms / 1000; } catch (err) { /* ignore */ }
+    }
+
     pc.ontrack = function (e) {
-      // 约 1 帧（16ms @60fps）平滑抖动缓冲：既保持超低延迟，又能吸收 Wi-Fi 20ms 级微抖动避免 60fps 抽搐顿挫
-      try { e.receiver.jitterBufferTarget = 16; } catch (err) { /* 旧版本 */ }
-      try { e.receiver.playoutDelayHint = 0.016; } catch (err) { /* ignore */ }
+      st.videoReceiver = e.receiver;
+      // 初始 10ms 抖动缓冲，随后在 onStats 中根据实时抖动/丢包动态调节至 6–24ms
+      applyJitterTarget(R.JITTER_BUF.INIT_MS);
       var stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
       gate.run(function () {
         if (st.pc !== pc) return;
@@ -1103,10 +1117,23 @@
       $('sp-codec').textContent = codecStr;
     }
     if ($('sp-decode')) $('sp-decode').textContent = s.decodeMs != null ? s.decodeMs + ' ms' : '--';
+    // 动态调节接收端抖动缓冲（6–24ms）：低抖动压至 6–8ms 降延迟，突发抖动/丢包瞬间抬升至 20–24ms 防卡顿
+    var nextJitter = R.adaptiveJitterTarget(st.jitterTargetMs, {
+      jitter: s.jitter,
+      lossRate: s.lossRate,
+      freezesDelta: s.freezesDelta
+    });
+    if (nextJitter !== st.jitterTargetMs) {
+      st.jitterTargetMs = nextJitter;
+      if (st.videoReceiver) {
+        try { st.videoReceiver.jitterBufferTarget = nextJitter; } catch (err) { /* ignore */ }
+        try { st.videoReceiver.playoutDelayHint = nextJitter / 1000; } catch (err) { /* ignore */ }
+      }
+    }
     if ($('sp-loss')) {
       var lStr = s.lossRate != null ? (s.lossRate * 100).toFixed(1) + '%' : '0.0%';
       var jStr = s.jitter != null ? s.jitter + 'ms' : '--';
-      $('sp-loss').textContent = lStr + ' / ' + jStr;
+      $('sp-loss').textContent = lStr + ' / ' + jStr + ' (缓冲 ' + st.jitterTargetMs + 'ms)';
     }
     if ($('sp-path')) $('sp-path').textContent = s.path ? R.pathText(s.path) : '--';
   }
@@ -1339,8 +1366,10 @@
       note.textContent = '对方画面里没有指针，只能显示本机指针。';
     } else if (st.cursorMode === 'remote') {
       note.textContent = '只看画面里对方的指针（它就是你的鼠标），形状和对方一致；会比手上慢一个网络来回。';
+    } else if (st.curNoDouble) {
+      note.textContent = '0ms 本机指针立即响应' + (st.remoteShape ? '，形状同步对方' : '') + '（服务模式已自动隐藏画面内光标，无重影）。';
     } else {
-      note.textContent = '本机指针立即响应' + (st.remoteShape ? '，形状跟随对方' : '') + '；画面里对方的指针会稍晚跟上，看起来是两个指针。';
+      note.textContent = '0ms 本机指针立即响应' + (st.remoteShape ? '，形状跟随对方' : '') + '；标准采集下画面内光标会稍晚跟上（服务模式下无重影）。';
     }
   }
 
@@ -1356,6 +1385,7 @@
 
   function onCursorCaps(msg) {
     st.curInFrame = msg.inFrame !== false;
+    st.curNoDouble = !!msg.noDoubleCursor;
     applyPointer();
     if (st.ctrl && st.ctrl.readyState === 'open' && !R.hideLocalPointer(st.cursorMode, st.curInFrame)) {
       sendCtrl({ t: 'cur-mode', mode: 'local' });

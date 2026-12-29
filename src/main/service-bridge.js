@@ -180,6 +180,7 @@ async function getDesktopInfo(maxAgeMs = 300) {
   if (now - cachedInfo.at < maxAgeMs) return cachedInfo.info;
   const res = await sendControl({ cmd: 'ping' }, 800);
   const info = res && res.ok ? res : null;
+  if (info && info.cursor === true) cursorUnsupported = false;
   cachedInfo = { at: Date.now(), info };
   return info;
 }
@@ -298,9 +299,21 @@ function isCapturing() {
   return isCapturingFlag;
 }
 
+function buildStartCapturePayload(opts) {
+  const { x = 0, y = 0, width = 1920, height = 1080, maxW = 1920, fps = 60, drawCursor = true } = opts || {};
+  return { cmd: 'start-capture', x, y, w: width, h: height, maxW, fps, drawCursor: drawCursor !== false };
+}
+
+function buildUpdateCapturePayload(opts) {
+  const payload = { cmd: 'update-capture' };
+  if (opts && Number.isFinite(opts.maxW)) payload.maxW = Math.max(0, Math.round(opts.maxW));
+  if (opts && Number.isFinite(opts.fps)) payload.fps = Math.max(5, Math.min(60, Math.round(opts.fps)));
+  if (opts && typeof opts.drawCursor === 'boolean') payload.drawCursor = opts.drawCursor;
+  return payload;
+}
+
 async function startCapture(opts, onFrame) {
-  const { x = 0, y = 0, width = 1920, height = 1080, maxW = 1920, fps = 30 } = opts || {};
-  const res = await sendControl({ cmd: 'start-capture', x, y, w: width, h: height, maxW, fps }, 2500);
+  const res = await sendControl(buildStartCapturePayload(opts), 2500);
   if (!res || !res.ok) return { ok: false, err: (res && res.err) || 'service-unavailable' };
   isCapturingFlag = true;
   connectFramePipe(onFrame);
@@ -309,11 +322,107 @@ async function startCapture(opts, onFrame) {
 
 async function updateCapture(opts) {
   if (!isCapturingFlag) return { ok: false };
-  const payload = { cmd: 'update-capture' };
-  if (opts && Number.isFinite(opts.maxW)) payload.maxW = Math.max(0, Math.round(opts.maxW));
-  if (opts && Number.isFinite(opts.fps)) payload.fps = Math.max(5, Math.min(60, Math.round(opts.fps)));
-  const res = await sendControl(payload, 1000);
+  const res = await sendControl(buildUpdateCapturePayload(opts), 1000);
   return { ok: !!(res && res.ok) };
+}
+
+// -----------------------------------------------------------------------------
+// 原生 Win32 光标位置与形状查询（独立常驻管道，不与输入队列竞争，零 PowerShell）
+// -----------------------------------------------------------------------------
+let cursorSock = null;
+let cursorBuf = '';
+let cursorWaiters = [];
+let cursorUnsupported = false;
+
+function resetCursorSock() {
+  if (cursorSock) {
+    try { cursorSock.destroy(); } catch (_) { /* ignore */ }
+    cursorSock = null;
+  }
+  cursorBuf = '';
+  const ws = cursorWaiters;
+  cursorWaiters = [];
+  for (const w of ws) w(null);
+}
+
+function getCursorSock() {
+  if (cursorSock && !cursorSock.destroyed) return Promise.resolve(cursorSock);
+  return new Promise((resolve) => {
+    const s = net.createConnection(CTRL_PIPE);
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => {
+      try { s.destroy(); } catch (_) { /* ignore */ }
+      done(null);
+    }, 500);
+    s.on('connect', () => {
+      clearTimeout(timer);
+      cursorSock = s;
+      done(s);
+    });
+    s.on('data', (chunk) => {
+      cursorBuf += chunk.toString('utf8');
+      let idx;
+      while ((idx = cursorBuf.indexOf('\n')) !== -1) {
+        const line = cursorBuf.slice(0, idx);
+        cursorBuf = cursorBuf.slice(idx + 1);
+        const w = cursorWaiters.shift();
+        if (w) {
+          try {
+            w(JSON.parse(line));
+          } catch (_) {
+            w(null);
+          }
+        }
+      }
+    });
+    s.on('error', () => {
+      clearTimeout(timer);
+      if (cursorSock === s) resetCursorSock();
+      done(null);
+    });
+    s.on('close', () => {
+      if (cursorSock === s) resetCursorSock();
+    });
+  });
+}
+
+async function getCursorInfo() {
+  if (process.platform !== 'win32' || cursorUnsupported) return null;
+  // 旧版 v3 服务未声明 cursor:true 时不发未知命令，无缝回退到 nut-js + cursor-shape
+  if (cachedInfo.info && cachedInfo.info.ok && cachedInfo.info.cursor !== true) return null;
+  const s = await getCursorSock();
+  if (!s) return null;
+  const res = await new Promise((resolve) => {
+    const done = (val) => {
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => {
+      const i = cursorWaiters.indexOf(done);
+      if (i !== -1) cursorWaiters.splice(i, 1);
+      resetCursorSock();
+      done(null);
+    }, 300);
+    cursorWaiters.push(done);
+    try {
+      s.write('{"cmd":"cursor-info"}\n');
+    } catch (_) {
+      resetCursorSock();
+      done(null);
+    }
+  });
+  if (!res) return null;
+  if (res.err === 'unknown') {
+    cursorUnsupported = true;
+    return null;
+  }
+  if (!res.ok || !Number.isFinite(res.x) || !Number.isFinite(res.y)) return null;
+  return { x: res.x, y: res.y, shape: typeof res.shape === 'string' ? res.shape : null };
 }
 
 async function stopCapture() {
@@ -645,9 +754,12 @@ module.exports = {
   isLockedDesktop,
   watchDesktop,
   isCapturing,
+  buildStartCapturePayload,
+  buildUpdateCapturePayload,
   startCapture,
   updateCapture,
   stopCapture,
+  getCursorInfo,
   sendSas,
   wakeDisplay,
   sendInput,

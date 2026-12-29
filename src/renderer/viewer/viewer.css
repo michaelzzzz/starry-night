@@ -44,7 +44,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   cursor: default;
   transform: translateZ(0);
 }
-#stage.original #video { flex: none; }
+#stage.original #video {
+  flex: none;
+  image-rendering: -webkit-optimize-contrast;
+}
 body:not(.state-streaming) #video { visibility: hidden; }
 /* 对方的光标（左上角即热点）；对方自己移动鼠标时才显示，本地鼠标在操作时隐藏 */
 #remote-cursor {

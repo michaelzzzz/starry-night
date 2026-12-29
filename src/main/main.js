@@ -1031,13 +1031,25 @@ function registerIpc() {
     try { return await require('./service-bridge').wakeDisplay(); } catch (_) { return false; }
   });
 
-  // 本机光标位置（0..1）和形状（仅控制端显式开启「显示本机指针」wantShape=true 时才拉起 Windows 指针形状探测）
-  handleSoft('host:cursor', ['host'], null, (r, e, displayId, wantShape) => {
+  // 本机光标位置（0..1）和形状：Windows 系统服务在线时优先走原生 C++ GetCursorInfo（零 PowerShell），否则按需回退 cursor-shape
+  handleSoft('host:cursor', ['host'], null, async (r, e, displayId, wantShape) => {
     if (!isStr(displayId, 64) || !sm.peerVerified(r.sess)) return null;
     const p = cursorOnDisplay(displayId);
     if (!p) return null;
-    const shape = wantShape === true ? cursorShape.get() : null;
-    if (shape) p.shape = shape;
+    if (wantShape === true) {
+      let shape = null;
+      if (process.platform === 'win32') {
+        try {
+          const sb = require('./service-bridge');
+          if (sb.isServiceOnlineSync()) {
+            const info = await sb.getCursorInfo();
+            if (info && info.shape) shape = info.shape;
+          }
+        } catch (_) { /* ignore */ }
+      }
+      if (!shape) shape = cursorShape.get();
+      if (shape) p.shape = shape;
+    }
     return p;
   });
 

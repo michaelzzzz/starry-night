@@ -648,3 +648,39 @@ test('画面刚停下时临时提高采集帧率下限（补刷新帧让糊帧�
   assert.equal(R.refreshBoostStep(st, NaN, 0).changed, false);
   assert.equal(R.refreshBoostStep(null, 1, 0).on, false);
 });
+
+test('动态接收端抖动缓冲（6–24ms）：低抖动平滑压低降延迟，突发抖动/丢包/卡顿立即抬升防顿挫', () => {
+  const J = R.JITTER_BUF;
+  assert.equal(J.INIT_MS, 10);
+  assert.equal(J.MIN_MS, 6);
+  assert.equal(J.MAX_MS, 24);
+  // 局域网低抖动（3ms、0 丢包）：10 → 8 → 6ms（每次最多降 DECAY_STEP_MS=2ms）
+  let cur = J.INIT_MS;
+  cur = R.adaptiveJitterTarget(cur, { jitter: 3, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 8);
+  cur = R.adaptiveJitterTarget(cur, { jitter: 3, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 6);
+  cur = R.adaptiveJitterTarget(cur, { jitter: 1, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 6, '不低于 MIN_MS');
+  // Wi-Fi 突发高抖动（19ms）：立即一步抬升到 24ms（快升）
+  cur = R.adaptiveJitterTarget(cur, { jitter: 19, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 24);
+  // 抖动回落至 4ms（目标 7ms）：平滑逐步衰减 24 → 22 → 20，避免播放速率跳变
+  cur = R.adaptiveJitterTarget(cur, { jitter: 4, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 22);
+  cur = R.adaptiveJitterTarget(cur, { jitter: 4, lossRate: 0, freezesDelta: 0 });
+  assert.equal(cur, 20);
+  // 丢包 ≥ 1% 或发生卡顿：即使抖动很低也立即抬到 ≥ 20ms
+  assert.equal(R.adaptiveJitterTarget(7, { jitter: 3, lossRate: 0.02, freezesDelta: 0 }), 20);
+  assert.equal(R.adaptiveJitterTarget(7, { jitter: 3, lossRate: 0, freezesDelta: 1 }), 20);
+  assert.equal(R.adaptiveJitterTarget(7, { jitter: 16, lossRate: 0.05, freezesDelta: 0 }), 24);
+  // 缺失/非法采样保持当前值
+  assert.equal(R.adaptiveJitterTarget(12, null), 12);
+  assert.equal(R.adaptiveJitterTarget(12, { jitter: null, lossRate: 0, freezesDelta: 0 }), 12);
+  assert.equal(R.adaptiveJitterTarget(NaN, { jitter: 4, lossRate: 0 }), 8);
+  // 局域网高码率画质档与初始带宽估计
+  assert.ok(R.QUALITY.balanced.maxBitrate >= 12000000);
+  assert.ok(R.QUALITY.hd.maxBitrate >= 20000000);
+  assert.ok(R.QUALITY.original.maxBitrate >= 32000000);
+  assert.ok(R.SEND_BWE.START_KBPS >= 8000);
+});

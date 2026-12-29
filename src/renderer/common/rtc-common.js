@@ -14,13 +14,13 @@
   var CLIP_MAX = 200 * 1024;
   var FILE_PAUSE_KEY = '__edFilePaused';
 
-  // 画质预设（对标 ToDesk 四档体验）：
-  // smooth=3Mbps/30fps/≤1280，balanced=8Mbps/60fps/≤1920（高清默认），hd=16Mbps/60fps/原生，original=28Mbps/60fps/原画不降分辨率
+  // 画质预设（对标 ToDesk 四档体验，局域网高码率不糊屏）：
+  // smooth=3.5Mbps/30fps/≤1280，balanced=12Mbps/60fps/≤1920（高清默认），hd=20Mbps/60fps/原生，original=32Mbps/60fps/原画不降分辨率
   var QUALITY = {
-    smooth: { label: '流畅', maxBitrate: 3000000, maxFramerate: 30, maxWidth: 1280 },
-    balanced: { label: '高清', maxBitrate: 8000000, maxFramerate: 60, maxWidth: 1920 },
-    hd: { label: '超清', maxBitrate: 16000000, maxFramerate: 60, maxWidth: 0 },
-    original: { label: '原画', maxBitrate: 28000000, maxFramerate: 60, maxWidth: 0, noAutoRes: true }
+    smooth: { label: '流畅', maxBitrate: 3500000, maxFramerate: 30, maxWidth: 1280 },
+    balanced: { label: '高清', maxBitrate: 12000000, maxFramerate: 60, maxWidth: 1920 },
+    hd: { label: '超清', maxBitrate: 20000000, maxFramerate: 60, maxWidth: 0 },
+    original: { label: '原画', maxBitrate: 32000000, maxFramerate: 60, maxWidth: 0, noAutoRes: true }
   };
 
   function isQuality(level) {
@@ -135,13 +135,13 @@
   //    估计跟着掉到 40–150 Kbps；一开始拖窗口，编码器只能在这么低的码率下成串丢帧（VP8 静止时每秒 150 Kbps，估计还在 500K 左右）。
   // 被控端在 setRemoteDescription 前把起点 / 下限写进 answer 里视频编码器的 fmtp（x-google-start-bitrate / x-google-min-bitrate，
   // Chromium 发送端按它设带宽估计的起点和下限；对方不会看到，指纹不受影响）。
-  // 提高初始带宽估计起点（6 Mbps）与下限（800 Kbps），确保 1080p60 连上即满帧清晰、不经历慢速爬坡
-  var SEND_BWE = { START_KBPS: 6000, MIN_KBPS: 800 };
+  // 提高初始带宽估计起点（8 Mbps）与下限（800 Kbps），确保局域网 1080p60 连上即满帧清晰、滚动无压缩模糊
+  var SEND_BWE = { START_KBPS: 8000, MIN_KBPS: 800 };
   var BWE_CODECS = /^(VP8|VP9|AV1|H264|H265)$/i;
   /**
-   * 首帧前编码器码率上限提高到 1.5 Mbps：在宽带/局域网下首帧既能瞬时到达又清晰可读。
+   * 首帧前编码器码率上限提高到 2 Mbps：在宽带/局域网下首帧既能瞬时到达又清晰可读。
    */
-  var FIRST_FRAME_BPS = 1500000;
+  var FIRST_FRAME_BPS = 2000000;
   /** offer 里的编码器顺序：VP8 极速 60fps 最优先，同时协商 AV1 / H.264 / VP9 供按需热切换 */
   var START_CODEC_ORDER = ['video/vp8', 'video/av1', 'video/h264', 'video/vp9'];
 
@@ -966,6 +966,7 @@
       var frames = rtp ? (direction === 'outbound' ? rtp.framesEncoded : rtp.framesDecoded) || 0 : 0;
       var packets = rtp ? (direction === 'outbound' ? rtp.packetsSent : rtp.packetsReceived) || 0 : 0;
       var packetsLost = rtp ? rtp.packetsLost || 0 : 0;
+      var freezes = rtp ? (rtp.freezeCount || 0) : 0;
       var decodeTime = rtp ? (rtp.totalDecodeTime || 0) : 0;
       var codecMime = rtp && rtp.codecId && codecs[rtp.codecId] ? codecs[rtp.codecId].mimeType : '';
       var sample = {
@@ -980,6 +981,7 @@
         frames: frames,
         packetsLost: packetsLost,
         lossRate: null,
+        freezesDelta: 0,
         jitter: rtp && typeof rtp.jitter === 'number' ? Math.round(rtp.jitter * 1000) : null,
         codec: codecName(codecMime),
         impl: rtp ? (direction === 'outbound' ? rtp.encoderImplementation : rtp.decoderImplementation) || '' : '',
@@ -1004,11 +1006,12 @@
             sample.lossRate = Math.min(1, dLost / (dPkts + dLost));
           }
         }
+        sample.freezesDelta = Math.max(0, freezes - (prev.freezes || 0));
       }
       if (rtp && typeof rtp.framesPerSecond === 'number' && rtp.framesPerSecond > 0) {
         sample.fps = Math.round(rtp.framesPerSecond);
       }
-      prev = { time: now, bytes: bytes, frames: frames, packets: packets, packetsLost: packetsLost, decodeTime: decodeTime };
+      prev = { time: now, bytes: bytes, frames: frames, packets: packets, packetsLost: packetsLost, freezes: freezes, decodeTime: decodeTime };
       try { onSample(sample); } catch (e) { console.error(e); }
     }
 
@@ -1376,6 +1379,40 @@
     reasons.push('对方电脑的防火墙拦截了 繁星');
     return '双方在同一局域网，但直连失败，已改走中转服务器（延迟更高、画质受限）。可能原因：\n' +
       reasons.map(function (r, i) { return (i + 1) + '. ' + r; }).join('\n');
+  }
+
+  // ---------------------------------------------------------------- 动态接收端抖动缓冲（6–24ms）
+  // 局域网低抖动（≤5ms、零丢包零卡顿）时自动压低到 6–8ms，比固定 16ms 再省 ~10ms 画面延迟；
+  // Wi-Fi 突发抖动或丢包/卡顿时立即抬升至 20–24ms 吸收乱序帧消除微顿挫，稳定后每秒平滑回落 2ms（防震荡）。
+  var JITTER_BUF = {
+    INIT_MS: 10,
+    MIN_MS: 6,
+    MAX_MS: 24,
+    DECAY_STEP_MS: 2
+  };
+
+  function adaptiveJitterTarget(curMs, sample) {
+    var cur = isFinite(curMs) ? Math.max(JITTER_BUF.MIN_MS, Math.min(JITTER_BUF.MAX_MS, Math.round(curMs))) : JITTER_BUF.INIT_MS;
+    if (!sample || typeof sample !== 'object') return cur;
+    var jitter = (typeof sample.jitter === 'number' && isFinite(sample.jitter) && sample.jitter >= 0) ? sample.jitter : null;
+    var loss = (typeof sample.lossRate === 'number' && isFinite(sample.lossRate) && sample.lossRate >= 0) ? sample.lossRate : 0;
+    var freezes = (typeof sample.freezesDelta === 'number' && isFinite(sample.freezesDelta) && sample.freezesDelta > 0) ? sample.freezesDelta : 0;
+
+    var desired;
+    if (freezes > 0 || loss >= 0.01) {
+      desired = Math.max(20, jitter != null ? Math.round(jitter + 8) : 22);
+    } else if (jitter == null) {
+      return cur;
+    } else if (jitter <= 5) {
+      desired = Math.round(jitter + 3);
+    } else if (jitter <= 15) {
+      desired = Math.round(jitter + 4);
+    } else {
+      desired = Math.round(jitter + 6);
+    }
+    desired = Math.max(JITTER_BUF.MIN_MS, Math.min(JITTER_BUF.MAX_MS, desired));
+    if (desired >= cur) return desired;
+    return Math.max(desired, cur - JITTER_BUF.DECAY_STEP_MS);
   }
 
   // ---------------------------------------------------------------- 弱网自适应码率
@@ -1950,6 +1987,8 @@
     usesRelay: usesRelay,
     lanHintDetail: lanHintDetail,
     lanHintShort: lanHintShort,
+    JITTER_BUF: JITTER_BUF,
+    adaptiveJitterTarget: adaptiveJitterTarget,
     ABR: ABR,
     computeLossRate: computeLossRate,
     createAbrState: createAbrState,

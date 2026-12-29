@@ -6,6 +6,8 @@ const {
   isCtrlAltDelKeys,
   parseFrames,
   formatInputCommand,
+  buildStartCapturePayload,
+  buildUpdateCapturePayload,
   FRAME_HEADER_LEN,
   DELTA_HEADER_LEN,
 } = require('../../src/main/service-bridge');
@@ -111,4 +113,19 @@ test('formatInputCommand：鼠标物理坐标、滚轮缩放、跨平台修饰�
     { cmd: 'input', t: 'kd', vk: 0xa2 }
   );
   assert.strictEqual(formatInputCommand({ t: 'kd', code: 'Unknown' }), null);
+});
+
+test('服务抓屏控制指令：支持 drawCursor 开关（配合 0ms 本机指针消除双指针重影）', () => {
+  assert.deepStrictEqual(buildStartCapturePayload({ width: 1920, height: 1080 }), {
+    cmd: 'start-capture', x: 0, y: 0, w: 1920, h: 1080, maxW: 1920, fps: 60, drawCursor: true,
+  });
+  assert.deepStrictEqual(buildStartCapturePayload({ x: 10, y: 20, width: 2560, height: 1440, maxW: 0, fps: 60, drawCursor: false }), {
+    cmd: 'start-capture', x: 10, y: 20, w: 2560, h: 1440, maxW: 0, fps: 60, drawCursor: false,
+  });
+  assert.deepStrictEqual(buildUpdateCapturePayload({ maxW: 0, fps: 60, drawCursor: false }), {
+    cmd: 'update-capture', maxW: 0, fps: 60, drawCursor: false,
+  });
+  assert.deepStrictEqual(buildUpdateCapturePayload({ drawCursor: true }), {
+    cmd: 'update-capture', drawCursor: true,
+  });
 });

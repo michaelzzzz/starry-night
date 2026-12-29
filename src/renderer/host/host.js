@@ -264,7 +264,7 @@
       maxW = q.maxWidth || 0;
     }
     var fps = Math.min(60, q.maxFramerate || 60);
-    return { maxW: maxW, fps: fps };
+    return { maxW: maxW, fps: fps, drawCursor: !state.wantCursorShape };
   }
 
   /** 创建 WebGL GPU 纹理绘制器：用 gl.texSubImage2D 直接向 GPU 上传 PPDR 脏矩形（<0.3ms），彻底替代 CPU putImageData */
@@ -455,7 +455,8 @@
       width: phys.width || 1920,
       height: phys.height || 1080,
       maxW: cfg.maxW,
-      fps: cfg.fps
+      fps: cfg.fps,
+      drawCursor: cfg.drawCursor
     });
     if (!res || !res.ok) {
       off();
@@ -1064,6 +1065,7 @@
     setPreview(stream);
     if (oldStream && oldStream !== stream) oldStream.getTracks().forEach(function (t) { t.stop(); });
     await applyQuality(state.quality, why);
+    sendCursorCaps();
     var ts = track.getSettings ? track.getSettings() : {};
     log('采集已更新（' + why + '）', target.width + '×' + target.height, '采集轨道', (ts.width || '?') + '×' + (ts.height || '?'));
   }
@@ -1289,6 +1291,10 @@
         break;
       case 'cur-mode':
         state.wantCursorShape = msg.mode === 'local';
+        if (state.usingServiceCapture && typeof ED.updateServiceCapture === 'function') {
+          ED.updateServiceCapture(serviceCaptureParams()).catch(function () {});
+        }
+        sendCursorCaps();
         break;
       case 'res-set':
         setResolution(msg, false);
@@ -1404,7 +1410,7 @@
    */
   function sendCursorCaps() {
     var inFrame = ED.isFakeScreen ? ED.fakeScreenMode !== 'desktop' : true;
-    R.sendJson(state.ctrl, { t: 'cur-caps', inFrame: inFrame });
+    R.sendJson(state.ctrl, { t: 'cur-caps', inFrame: inFrame, noDoubleCursor: !!state.usingServiceCapture });
   }
 
   function pollCursor() {

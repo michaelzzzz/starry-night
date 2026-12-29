@@ -43,6 +43,7 @@
 #include <condition_variable>
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 
 static const wchar_t* kServiceName = L"StarryNightService";
 static const wchar_t* kServiceDisplay = L"繁星 服务（锁屏、UAC 与高帧率抓屏支持）";
@@ -110,6 +111,19 @@ static double JsonGetNumber(const std::string& json, const char* key, double def
     double v = std::strtod(json.c_str() + pos, &endPtr);
     if (endPtr == json.c_str() + pos) return defVal;
     return v;
+}
+
+static bool JsonGetBool(const std::string& json, const char* key, bool defVal) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return defVal;
+    pos = json.find(':', pos + pat.size());
+    if (pos == std::string::npos) return defVal;
+    pos++;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) pos++;
+    if (json.compare(pos, 4, "true") == 0) return true;
+    if (json.compare(pos, 5, "false") == 0) return false;
+    return defVal;
 }
 
 static std::string WideToUtf8(const std::wstring& w) {
@@ -233,7 +247,8 @@ struct CaptureCfg {
     std::atomic<int> w{0};
     std::atomic<int> h{0};
     std::atomic<int> maxW{1920}; // 0 表示原画不缩放
-    std::atomic<int> fps{30};
+    std::atomic<int> fps{60};
+    std::atomic<bool> drawCursor{true}; // false 时不在画面内合成光标，配合控制端 0ms 本机指针实现零重影
 };
 
 static CaptureCfg g_cap;
@@ -489,6 +504,184 @@ private:
 };
 
 static DesktopInputExecutor g_inputExec;
+
+// -----------------------------------------------------------------------------
+// 原生 Win32 桌面感知光标读取器（零 PowerShell，毫秒级返回物理坐标与光标形状）
+// -----------------------------------------------------------------------------
+struct CursorSnapshot {
+    bool ok = false;
+    int x = 0;
+    int y = 0;
+    const char* shape = "arrow";
+};
+
+class DesktopCursorReader {
+public:
+    DesktopCursorReader() = default;
+    ~DesktopCursorReader() { Stop(); }
+
+    void Stop() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stopAll_ = true;
+            workerStop_ = true;
+            reqId_++;
+        }
+        cv_.notify_all();
+        doneCv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+
+    CursorSnapshot Query() {
+        std::lock_guard<std::mutex> qlk(queryMu_);
+        std::string curDesk = QueryInputDesktopName();
+        bool needRecreate = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (stopAll_) return CursorSnapshot{};
+            if (!started_ || (!curDesk.empty() && curDesk != workerDesk_)) {
+                needRecreate = true;
+            }
+        }
+        if (needRecreate) {
+            RecreateWorker();
+        }
+        uint64_t myReq = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (stopAll_ || !started_) return CursorSnapshot{};
+            myReq = ++reqId_;
+        }
+        cv_.notify_one();
+        std::unique_lock<std::mutex> lk(mu_);
+        bool ok = doneCv_.wait_for(lk, std::chrono::milliseconds(150), [&]() {
+            return stopAll_ || workerStop_ || doneId_ >= myReq;
+        });
+        if (!ok || stopAll_) return CursorSnapshot{};
+        return last_;
+    }
+
+private:
+    void RecreateWorker() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            workerStop_ = true;
+        }
+        cv_.notify_all();
+        doneCv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+        std::lock_guard<std::mutex> lk(mu_);
+        if (stopAll_) return;
+        workerStop_ = false;
+        started_ = true;
+        workerDesk_ = QueryInputDesktopName();
+        worker_ = std::thread([this]() { WorkerLoop(); });
+    }
+
+    static const char* MatchCursorHandle(HCURSOR hCur, HCURSOR handles[14]) {
+        static const char* const kNames[14] = {
+            "arrow", "text", "wait", "crosshair", "arrow",
+            "nwse-resize", "nesw-resize", "ew-resize", "ns-resize",
+            "move", "not-allowed", "hand", "progress", "help"
+        };
+        for (int i = 0; i < 14; i++) {
+            if (handles[i] && handles[i] == hCur) return kNames[i];
+        }
+        return "arrow";
+    }
+
+    static void LoadSystemCursors(HCURSOR handles[14]) {
+        static const WORD kIds[14] = {
+            32512, 32513, 32514, 32515, 32516,
+            32642, 32643, 32644, 32645, 32646,
+            32648, 32649, 32650, 32651
+        };
+        for (int i = 0; i < 14; i++) {
+            handles[i] = LoadCursorW(nullptr, MAKEINTRESOURCEW(kIds[i]));
+        }
+    }
+
+    void WorkerLoop() {
+        HDESK hDesk = OpenCurrentInputDesktopForControl();
+        if (hDesk) {
+            if (SetThreadDesktop(hDesk)) {
+                wchar_t name[128] = {};
+                DWORD needed = 0;
+                if (GetUserObjectInformationW(hDesk, UOI_NAME, name, sizeof(name), &needed)) {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    workerDesk_ = WideToUtf8(name);
+                }
+            } else {
+                CloseDesktop(hDesk);
+                hDesk = nullptr;
+                std::lock_guard<std::mutex> lk(mu_);
+                workerDesk_.clear();
+            }
+        } else {
+            std::lock_guard<std::mutex> lk(mu_);
+            workerDesk_.clear();
+        }
+
+        HCURSOR handles[14] = {};
+        DWORD lastLoadTick = 0;
+        uint64_t seenReq = 0;
+
+        for (;;) {
+            uint64_t targetReq = 0;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&]() { return workerStop_ || stopAll_ || reqId_ > seenReq; });
+                if (workerStop_ || stopAll_) break;
+                targetReq = reqId_;
+            }
+
+            DWORD now = GetTickCount();
+            if (lastLoadTick == 0 || (now - lastLoadTick) >= 3000) {
+                LoadSystemCursors(handles);
+                lastLoadTick = now;
+            }
+
+            CursorSnapshot snap;
+            CURSORINFO ci = {};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci)) {
+                snap.ok = true;
+                snap.x = (int)ci.ptScreenPos.x;
+                snap.y = (int)ci.ptScreenPos.y;
+                if ((ci.flags & CURSOR_SHOWING) == 0) {
+                    snap.shape = "none";
+                } else {
+                    snap.shape = MatchCursorHandle(ci.hCursor, handles);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                last_ = snap;
+                doneId_ = targetReq;
+                seenReq = targetReq;
+            }
+            doneCv_.notify_all();
+        }
+
+        if (hDesk) CloseDesktop(hDesk);
+    }
+
+    std::mutex queryMu_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::condition_variable doneCv_;
+    std::thread worker_;
+    std::string workerDesk_;
+    CursorSnapshot last_;
+    uint64_t reqId_ = 0;
+    uint64_t doneId_ = 0;
+    bool started_ = false;
+    bool workerStop_ = false;
+    bool stopAll_ = false;
+};
+
+static DesktopCursorReader g_cursorReader;
 
 // -----------------------------------------------------------------------------
 // 高性能抓屏引擎：DXGI Desktop Duplication（常规桌面优先）+ 可复用 GDI（锁屏/UAC/无头回退）
@@ -748,7 +941,7 @@ public:
     }
 
     // 返回：1=拿到新帧，0=超时无变化，-1=设备丢失/不可用需回退 GDI
-    int Capture(int maxW, std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    int Capture(int maxW, bool drawCursor, std::vector<uint8_t>& outRgba, int& outW, int& outH) {
         if (!ready_ || !dupl_) return -1;
         DXGI_OUTDUPL_FRAME_INFO info = {};
         IDXGIResource* res = nullptr;
@@ -829,8 +1022,10 @@ public:
         }
         context_->Unmap(staging_, 0);
 
-        // 合成硬件鼠标指针（DXGI 复制流默认不含独立硬件指针）
-        DrawCursorOnRgba(outRgba.data(), outW, outH, outRect_.left, outRect_.top, srcW_, srcH_);
+        // 合成硬件鼠标指针（DXGI 复制流默认不含独立硬件指针；控制端使用 0ms 本机指针时跳过以彻底消除双指针重影）
+        if (drawCursor) {
+            DrawCursorOnRgba(outRgba.data(), outW, outH, outRect_.left, outRect_.top, srcW_, srcH_);
+        }
         return 1;
     }
 
@@ -873,7 +1068,7 @@ public:
         bufW_ = bufH_ = 0;
     }
 
-    bool Capture(int capX, int capY, int srcW, int srcH, int outW, int outH, std::vector<uint8_t>& outRgba) {
+    bool Capture(int capX, int capY, int srcW, int srcH, int outW, int outH, bool drawCursor, std::vector<uint8_t>& outRgba) {
         HDC hScreen = GetDC(nullptr);
         if (!hScreen) return false;
         if (!hMem_ || !hBmp_ || bufW_ != outW || bufH_ != outH) {
@@ -909,17 +1104,19 @@ public:
         ReleaseDC(nullptr, hScreen);
         if (!ok) return false;
 
-        // 合成鼠标指针
-        CURSORINFO ci = {};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
-            ICONINFO ii = {};
-            if (GetIconInfo(ci.hCursor, &ii)) {
-                int cx = (int)((double)(ci.ptScreenPos.x - capX - (int)ii.xHotspot) * outW / std::max(1, srcW));
-                int cy = (int)((double)(ci.ptScreenPos.y - capY - (int)ii.yHotspot) * outH / std::max(1, srcH));
-                DrawIconEx(hMem_, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
-                if (ii.hbmMask) DeleteObject(ii.hbmMask);
-                if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        // 合成鼠标指针（控制端使用 0ms 本机指针时跳过合成以消除双指针重影）
+        if (drawCursor) {
+            CURSORINFO ci = {};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
+                ICONINFO ii = {};
+                if (GetIconInfo(ci.hCursor, &ii)) {
+                    int cx = (int)((double)(ci.ptScreenPos.x - capX - (int)ii.xHotspot) * outW / std::max(1, srcW));
+                    int cy = (int)((double)(ci.ptScreenPos.y - capY - (int)ii.yHotspot) * outH / std::max(1, srcH));
+                    DrawIconEx(hMem_, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+                    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+                }
             }
         }
 
@@ -969,6 +1166,7 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
     DWORD nextDxgiTryTick = 0;
 
     int lastDxgiX = 0, lastDxgiY = 0;
+    bool lastDrawCursor = g_cap.drawCursor.load();
     while (g_running && g_cap.active.load()) {
         std::string curDesk = QueryInputDesktopName();
         if (!curDesk.empty() && !targetDesk.empty() && curDesk != targetDesk) {
@@ -981,6 +1179,8 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
         int capH = g_cap.h.load();
         int maxW = g_cap.maxW.load();
         int fps = std::max(5, std::min(60, g_cap.fps.load()));
+        bool drawCursor = g_cap.drawCursor.load();
+        bool drawCursorChanged = (drawCursor != lastDrawCursor);
         double frameMs = 1000.0 / fps;
         DWORD t0 = GetTickCount();
         LARGE_INTEGER qpcStart = {};
@@ -1010,14 +1210,14 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
                 }
             }
             if (dxgi.IsReady()) {
-                int r = dxgi.Capture(maxW, curRgba, outW, outH);
+                int r = dxgi.Capture(maxW, drawCursor, curRgba, outW, outH);
                 if (r == 1) {
                     gotFrame = true;
                 } else if (r == 0) {
-                    // DXGI 无新画面：若新连接刚接入，仍用 GDI 补发首帧
-                    if (g_framePipeGen.load() != lastPipeGen) {
+                    // DXGI 无新画面：若新连接刚接入或 drawCursor 刚切换，立即用 GDI 补发一帧以消除残留指针
+                    if (g_framePipeGen.load() != lastPipeGen || drawCursorChanged) {
                         CalcOutSize(capW, capH, maxW, outW, outH);
-                        gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, curRgba);
+                        gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, drawCursor, curRgba);
                     }
                 } else {
                     nextDxgiTryTick = t0 + 2000;
@@ -1027,10 +1227,11 @@ static void RunCaptureForDesktop(const std::string& targetDesk) {
 
         if (!gotFrame && (secureDesk || !dxgi.IsReady())) {
             CalcOutSize(capW, capH, maxW, outW, outH);
-            gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, curRgba);
+            gotFrame = gdi.Capture(capX, capY, capW, capH, outW, outH, drawCursor, curRgba);
         }
 
         if (gotFrame) {
+            lastDrawCursor = drawCursor;
             SendDeltaFrame(curRgba.data(), outW, outH, prevRgba, prevW, prevH, lastPipeGen, lastSendTick);
         }
 
@@ -1136,13 +1337,25 @@ static int RunAgent() {
                         "{\"ok\":true,\"desktop\":\"%s\",\"locked\":%s}",
                         cur.c_str(), locked ? "true" : "false");
                     WriteLine(hp, buf);
+                } else if (cmd == "cursor-info") {
+                    CursorSnapshot snap = g_cursorReader.Query();
+                    if (snap.ok) {
+                        char buf[160];
+                        std::snprintf(buf, sizeof(buf),
+                            "{\"ok\":true,\"x\":%d,\"y\":%d,\"shape\":\"%s\"}",
+                            snap.x, snap.y, snap.shape);
+                        WriteLine(hp, buf);
+                    } else {
+                        WriteLine(hp, "{\"ok\":false}");
+                    }
                 } else if (cmd == "start-capture") {
                     g_cap.x.store((int)JsonGetNumber(line, "x", 0));
                     g_cap.y.store((int)JsonGetNumber(line, "y", 0));
                     g_cap.w.store((int)JsonGetNumber(line, "w", 0));
                     g_cap.h.store((int)JsonGetNumber(line, "h", 0));
                     g_cap.maxW.store((int)JsonGetNumber(line, "maxW", 1920));
-                    g_cap.fps.store((int)JsonGetNumber(line, "fps", 30));
+                    g_cap.fps.store((int)JsonGetNumber(line, "fps", 60));
+                    g_cap.drawCursor.store(JsonGetBool(line, "drawCursor", true));
                     g_cap.active.store(true);
                     WriteLine(hp, "{\"ok\":true}");
                 } else if (cmd == "update-capture") {
@@ -1150,7 +1363,10 @@ static int RunAgent() {
                         g_cap.maxW.store((int)JsonGetNumber(line, "maxW", 1920));
                     }
                     if (line.find("\"fps\"") != std::string::npos) {
-                        g_cap.fps.store((int)JsonGetNumber(line, "fps", 30));
+                        g_cap.fps.store((int)JsonGetNumber(line, "fps", 60));
+                    }
+                    if (line.find("\"drawCursor\"") != std::string::npos) {
+                        g_cap.drawCursor.store(JsonGetBool(line, "drawCursor", true));
                     }
                     WriteLine(hp, "{\"ok\":true}");
                 } else if (cmd == "stop-capture") {
@@ -1199,6 +1415,7 @@ static int RunAgent() {
 
     g_cap.active.store(false);
     g_running.store(false);
+    g_cursorReader.Stop();
     g_inputExec.Stop();
     if (capThread.joinable()) capThread.join();
     if (frameServer.joinable()) frameServer.detach();
@@ -1317,22 +1534,22 @@ static void HandleCtrlClient(HANDLE hp) {
                 agentReply.find("\"ok\":true") != std::string::npos) {
                 std::string desk = JsonGetString(agentReply, "desktop");
                 bool locked = IsSecureDesktopName(desk);
-                char buf[256];
+                char buf[320];
                 std::snprintf(buf, sizeof(buf),
-                    "{\"ok\":true,\"version\":\"3\",\"sessionId\":%lu,\"desktop\":\"%s\",\"locked\":%s,\"sas\":true,\"delta\":true}",
+                    "{\"ok\":true,\"version\":\"4\",\"sessionId\":%lu,\"desktop\":\"%s\",\"locked\":%s,\"sas\":true,\"delta\":true,\"cursor\":true}",
                     (unsigned long)sid, desk.c_str(), locked ? "true" : "false");
                 WriteLine(hp, buf);
             } else {
-                char buf[256];
+                char buf[320];
                 std::snprintf(buf, sizeof(buf),
-                    "{\"ok\":true,\"version\":\"3\",\"sessionId\":%lu,\"desktop\":\"\",\"locked\":false,\"sas\":true,\"delta\":true}",
+                    "{\"ok\":true,\"version\":\"4\",\"sessionId\":%lu,\"desktop\":\"\",\"locked\":false,\"sas\":true,\"delta\":true,\"cursor\":true}",
                     (unsigned long)sid);
                 WriteLine(hp, buf);
             }
         } else if (cmd == "sas") {
             bool ok = TriggerSendSas();
             WriteLine(hp, ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"sas-failed\"}");
-        } else if (cmd == "start-capture" || cmd == "update-capture" || cmd == "stop-capture" || cmd == "input" || cmd == "wake") {
+        } else if (cmd == "start-capture" || cmd == "update-capture" || cmd == "stop-capture" || cmd == "input" || cmd == "wake" || cmd == "cursor-info") {
             std::string reply;
             if (SendAgentCommand(line, reply)) {
                 WriteLine(hp, reply);

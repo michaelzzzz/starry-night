@@ -46,12 +46,22 @@ function findDisplay(displayId) {
  * nut 取到的是注入用的坐标系（Windows 物理像素 / mac 点）。
  */
 async function cursorOn(displayId, wantShape) {
-  if (cfg.fake || !inj) return null;
+  if (cfg.fake) return null;
+  const d = findDisplay(displayId);
+  const rect = (process.platform === 'win32' && d.phys) || d.bounds;
+  // Windows 系统服务 v4 在线时直接通过原生 C++ GetCursorInfo 读取物理坐标与指针形状（零 PowerShell、支持锁屏）
+  if (serviceBridge && serviceBridge.isServiceOnlineSync()) {
+    const info = await serviceBridge.getCursorInfo().catch(() => null);
+    if (info && Number.isFinite(info.x) && Number.isFinite(info.y)) {
+      const pos = core.cursorOnRect(info, rect);
+      return core.cursorReply(pos, pos && wantShape ? info.shape : null);
+    }
+  }
+  if (!inj) return null;
   const n = inj.loadNut();
   if (!n) return null;
   const p = await n.mouse.getPosition();
-  const d = findDisplay(displayId);
-  const pos = core.cursorOnRect(p, (process.platform === 'win32' && d.phys) || d.bounds);
+  const pos = core.cursorOnRect(p, rect);
   return core.cursorReply(pos, pos && wantShape ? cursorShape.get() : null);
 }
 
